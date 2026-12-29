@@ -92,12 +92,18 @@ export async function audit(adminEmail: string, action: string, shopId: string, 
 
 /** Best-effort AI usage metering. Never throws. */
 export async function logAiUsage(shopId: string, provider = 'gemini', model?: string,
-  inputTokens = 0, outputTokens = 0, costMmk = 0) {
+  inputTokens = 0, outputTokens = 0, costMmk = 0,
+  source: 'ai' | 'rule' | 'slip_vision' = 'ai') {
   if (!isSupabaseReal || !shopId) return;
+  const row = {
+    shop_id: shopId, provider, model: model ?? null,
+    input_tokens: inputTokens, output_tokens: outputTokens, cost_mmk: costMmk,
+  };
   try {
-    await createAdminClient().from('ai_usage_events').insert({
-      shop_id: shopId, provider, model: model ?? null,
-      input_tokens: inputTokens, output_tokens: outputTokens, cost_mmk: costMmk,
-    });
+    const { error } = await createAdminClient().from('ai_usage_events')
+      .insert({ ...row, source });
+    // Pre-migration-007 databases have no `source` column: retry without it
+    // so metering is not lost during Bo's manual setup window.
+    if (error) await createAdminClient().from('ai_usage_events').insert(row);
   } catch { /* metering must never break a reply */ }
 }
