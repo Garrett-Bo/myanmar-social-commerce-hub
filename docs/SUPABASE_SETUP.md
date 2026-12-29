@@ -78,3 +78,12 @@ SUPABASE_SERVICE_ROLE_KEY=<service_role key>
 ## What is NOT done yet
 Phase 4 wires real Facebook/TikTok webhooks to create orders, and removes the
 mock JSON store. Until then, do not put real customer data in the demo.
+
+## Phase 4 checklist — real webhooks
+
+1. Run `supabase/migrations/005_conversations_messages.sql` after 001-004.
+2. Insert a `channel_connections` row for your test Facebook Page (platform `facebook`, page_id, access_token) linked to your shop.
+3. Set `FACEBOOK_APP_SECRET`, `SUPABASE_SERVICE_ROLE_KEY` in deployment env; point Meta webhook to `/api/webhooks/facebook`.
+4. Send a Messenger message to the Page; check `conversations` + `messages` rows and the AI reply in the inbox.
+5. Resend/retry the same webhook event: still one message row (idempotency on platform_message_id).
+6. TikTok: confirm live payload shape + signature header before relying on it; extraction is conservative.

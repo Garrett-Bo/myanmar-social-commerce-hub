@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createHmac, timingSafeEqual } from 'crypto';
-import { normalizeBurmese } from '@/lib/burmese-converter';
-import { processCustomerMessage } from '@/lib/gemini-agent';
-import { db } from '@/lib/db';
+import { handleInboundMessage } from '@/lib/webhooks/process';
 import { sendFacebookMessage } from '@/lib/facebook';
 
 
@@ -40,72 +38,33 @@ export async function GET(req: NextRequest) {
 }
 
 // Facebook Messenger Inbound Message Receiver & Outbound Dispatcher (POST)
+// Phase 4: processes ALL entry[].messaging[] events, dedupes by message mid,
+// stores conversation/message in Supabase (real mode), AI reply dispatched via
+// Graph API when a token exists. Always 200 after signature verification so
+// Meta does not retry-storm; failures are logged.
 export async function POST(req: NextRequest) {
-  try {
-    const rawBody = await req.text();
-    if (!verifyFacebookSignature(rawBody, req.headers.get('x-hub-signature-256'))) {
-      return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
-    }
-    const body = JSON.parse(rawBody);
-
-    if (body.object === 'page') {
-      for (const entry of body.entry) {
-        const pageId = entry.id; // The Facebook Page that received the message
-        const webhookEvent = entry.messaging?.[0];
-
-        // Ensure message exists, is not a bot echo, and contains text
-        if (webhookEvent && webhookEvent.message && !webhookEvent.message.is_echo && webhookEvent.message.text) {
-          const senderId = webhookEvent.sender.id; // Customer PSID
-          const rawMessageText = webhookEvent.message.text;
-
-          // 1. Multi-Tenant Lookup: Match incoming Page ID strictly to the owning shop
-          const match = await db.findShopByChannel('facebook', pageId);
-          const shop = match?.shop;
-          const channel = match?.channel;
-
-          if (!shop) {
-            console.warn(`[FB Webhook] No shop registered for Page ID ${pageId}`);
-            continue;
-          }
-
-          // 2. Fetch shop's specific products
-          const products = await db.getProducts(shop.id);
-
-          // 3. Normalize Burmese text (Zawgyi -> Unicode)
-          const normalized = normalizeBurmese(rawMessageText);
-          console.log(`[FB Inbound for Shop "${shop.name}"] from ${senderId}: ${normalized}`);
-
-          // 4. Run Burmese AI Agent (ephemeral in-memory processing)
-          const aiResponse = await processCustomerMessage(normalized, {
-            shop,
-            products,
-            customerName: `Customer (${senderId.slice(-4)})`,
-            conversationHistory: [{ role: 'user', content: normalized }],
-          });
-
-          console.log(`[AI Response for Shop "${shop.name}"]: ${aiResponse.replyTextMm}`);
-
-          // 5. Outbound Dispatch: Send message back to the customer on Facebook Messenger
-          const pageAccessToken = channel?.accessToken || process.env.FB_PAGE_ACCESS_TOKEN;
-          if (pageAccessToken) {
-            const sendResult = await sendFacebookMessage(
-              senderId,
-              aiResponse.replyTextMm,
-              pageAccessToken
-            );
-            console.log(`[FB Outbound Result]:`, sendResult);
-          } else {
-            console.log(`[FB Outbound Skipped]: No access token configured for Facebook channel.`);
-          }
-        }
-      }
-
-      return NextResponse.json({ status: 'EVENT_RECEIVED' }, { status: 200 });
-    }
-
-    return NextResponse.json({ status: 'NOT_A_PAGE_EVENT' }, { status: 404 });
-  } catch (error) {
-    console.error('Facebook Webhook Error:', error);
-    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+  const rawBody = await req.text();
+  if (!verifyFacebookSignature(rawBody, req.headers.get('x-hub-signature-256'))) {
+    return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
   }
+  try {
+    const body = JSON.parse(rawBody);
+    if (body.object !== 'page') return NextResponse.json({ status: 'EVENT_RECEIVED' }, { status: 200 });
+    for (const entry of body.entry ?? []) {
+      for (const event of entry.messaging ?? []) {
+        try {
+          if (!event?.message?.text || event.message.is_echo) continue;
+          const result = await handleInboundMessage({
+            platform: 'facebook', pageId: entry.id, senderId: event.sender.id,
+            platformMessageId: event.message.mid, text: event.message.text,
+          });
+          if (!result) continue;
+          const token = result.accessToken || process.env.FB_PAGE_ACCESS_TOKEN;
+          if (token) console.log('[FB Outbound]', await sendFacebookMessage(event.sender.id, result.reply, token));
+          else console.log('[FB Outbound Skipped] No access token');
+        } catch (e) { console.error('[FB Webhook event error]', e); }
+      }
+    }
+  } catch (e) { console.error('Facebook Webhook Error:', e); }
+  return NextResponse.json({ status: 'EVENT_RECEIVED' }, { status: 200 });
 }

@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/context/auth-context';
 import { db } from '@/lib/db';
 import { getEphemeralConversations, getEphemeralMessages } from '@/lib/store';
+import { isSupabaseConfigured, listConversations, listMessages } from '@/lib/data/conversations';
 import { Conversation, Message, Product } from '@/types';
 import { processCustomerMessage } from '@/lib/gemini-agent';
 import { normalizeBurmese, toBurmeseNumerals } from '@/lib/burmese-converter';
@@ -99,6 +100,8 @@ export default function UnifiedInboxPage() {
   const [inputText, setInputText] = useState('');
   const [filterPlatform, setFilterPlatform] = useState<'all' | 'facebook' | 'tiktok'>('all');
   const [isAiProcessing, setIsAiProcessing] = useState(false);
+  const [inboxError, setInboxError] = useState('');
+  const [inboxLoading, setInboxLoading] = useState(false);
 
   // Load tenant-scoped data when currentShop changes
   useEffect(() => {
@@ -106,13 +109,21 @@ export default function UnifiedInboxPage() {
       const prods = await db.getProducts(currentShop.id);
       setProducts(prods);
 
-      // Ephemeral UI simulator state (Zero Chat Storage: chats are NOT stored in DB)
-      const convs = getEphemeralConversations(currentShop.id);
+      // Phase 4: real mode reads conversations from Supabase; demo uses simulator.
+      let convs: Conversation[] = [];
+      if (isSupabaseConfigured && currentShop.id) {
+        setInboxLoading(true); setInboxError('');
+        try { convs = await listConversations(currentShop.id); }
+        catch (e: any) { setInboxError(e?.message || 'Failed to load inbox'); }
+        finally { setInboxLoading(false); }
+      } else {
+        convs = getEphemeralConversations(currentShop.id);
+      }
       setConversations(convs);
 
       if (convs.length > 0) {
         setSelectedConvId(convs[0].id);
-        const msgs = getEphemeralMessages(convs[0].id);
+        const msgs = isSupabaseConfigured ? await listMessages(convs[0].id).catch(() => []) : getEphemeralMessages(convs[0].id);
         setMessages({ [convs[0].id]: msgs });
       } else {
         setSelectedConvId('');
@@ -125,6 +136,10 @@ export default function UnifiedInboxPage() {
   // Load messages when conversation selection changes
   useEffect(() => {
     if (!selectedConvId) return;
+    if (isSupabaseConfigured) {
+      listMessages(selectedConvId).then((msgs) => setMessages((prev) => ({ ...prev, [selectedConvId]: msgs }))).catch((e) => setInboxError(e?.message || 'Failed to load messages'));
+      return;
+    }
     setMessages((prev) => {
       if (prev[selectedConvId]) return prev;
       const msgs = getEphemeralMessages(selectedConvId);
@@ -271,7 +286,7 @@ export default function UnifiedInboxPage() {
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-sm font-bold text-slate-800 flex items-center">
               <MessageSquare className="w-4 h-4 mr-1.5 text-indigo-600" />
-              Inbox ({conversations.length})
+              Inbox ({conversations.length}){inboxLoading ? ' …' : ''}{inboxError ? ` — ${inboxError}` : ''}{!isSupabaseConfigured ? ' (demo)' : ''}
             </h2>
             <span className="text-xs px-2 py-0.5 bg-indigo-50 text-indigo-700 font-medium rounded-full">
               Myanmar Live
