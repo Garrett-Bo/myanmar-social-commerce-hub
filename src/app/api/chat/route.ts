@@ -5,6 +5,7 @@ import { INITIAL_PRODUCTS, INITIAL_SHOP } from '@/lib/store';
 import { requireShopMember } from '@/lib/supabase/require-shop-member';
 import { createClient } from '@/lib/supabase/server';
 import { rowToProduct, ProductRow } from '@/lib/data/products';
+import { logAiUsage } from '@/lib/admin';
 
 // Phase 2: authorised by EITHER a signed-in shop member (body.shopId, checked
 // against shop_members) OR the trusted-server CHAT_API_KEY. The browser UI
@@ -79,6 +80,7 @@ export async function POST(req: NextRequest) {
       conversationHistory: history || [],
     });
 
+    if (viaSession && shopId) void logAiUsage(shopId);
     return NextResponse.json(response);
   } catch (err) {
     console.error('Chat API Error:', err);
