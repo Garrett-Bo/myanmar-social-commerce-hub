@@ -24,7 +24,7 @@ export type OrderRow = {
 export function rowToOrder(r: OrderRow): Order {
   return {
     id: r.id, shopId: r.shop_id,
-    platform: (r.platform === 'tiktok' ? 'tiktok' : 'facebook') as PlatformType,
+    platform: (['facebook','tiktok','manual'].includes(r.platform) ? r.platform : 'manual') as PlatformType,
     customerPlatformId: r.customer_platform_id,
     customerName: r.customer_name, customerPhone: r.customer_phone,
     township: r.township, fullAddress: r.full_address,
