@@ -3,7 +3,8 @@
 import React, { useState } from 'react';
 import { useAuth } from '@/context/auth-context';
 import { useRouter } from 'next/navigation';
-import { Bot, Store, ArrowRight, CheckCircle2, Sparkles, Plus, Building2 } from 'lucide-react';
+import { Bot, Store, ArrowRight, CheckCircle2, Sparkles, Plus, Building2, Mail } from 'lucide-react';
+import { createClient } from '@/lib/supabase/client';
 
 export default function LoginPage() {
   const { availableShops, switchShop, createNewShop, currentShop } = useAuth();
@@ -14,6 +15,26 @@ export default function LoginPage() {
   const [newEmail, setNewEmail] = useState('');
   const [newKpayPhone, setNewKpayPhone] = useState('');
   const [newKpayName, setNewKpayName] = useState('');
+
+  const [magicEmail, setMagicEmail] = useState('');
+  const [magicSent, setMagicSent] = useState(false);
+  const [magicError, setMagicError] = useState('');
+
+  const handleMagicLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMagicError('');
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.auth.signInWithOtp({
+        email: magicEmail.trim(),
+        options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+      });
+      if (error) throw error;
+      setMagicSent(true);
+    } catch (err) {
+      setMagicError(err instanceof Error ? err.message : 'Could not send magic link. Check Supabase setup.');
+    }
+  };
 
   const handleSelectShop = (shopId: string) => {
     switchShop(shopId);
@@ -43,6 +64,24 @@ export default function LoginPage() {
         </div>
 
         <div className="p-6 sm:p-8 space-y-6">
+          {/* Magic-link sign-in (Phase 1). Shop switching below is the demo path until Phase 2 tenancy. */}
+          <form onSubmit={handleMagicLink} className="space-y-3">
+            <label className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Mail className="w-4 h-4" /> Sign in with email
+            </label>
+            <p className="text-xs text-slate-500">We email you a magic link. No password needed.</p>
+            <div className="flex gap-2">
+              <input type="email" required value={magicEmail} onChange={(e) => setMagicEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+              <button type="submit" className="rounded-xl bg-indigo-600 text-white px-4 py-2 text-sm font-semibold">
+                Send link
+              </button>
+            </div>
+            {magicSent && <p className="text-xs text-emerald-600">Check your email for the sign-in link.</p>}
+            {magicError && <p className="text-xs text-red-600">{magicError}</p>}
+          </form>
+          <hr className="border-slate-200" />
           {!isCreatingNew ? (
             <>
               <div>
