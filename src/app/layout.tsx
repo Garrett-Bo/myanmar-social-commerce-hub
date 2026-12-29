@@ -1,30 +1,44 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { Providers } from '@/components/providers';
 import { Navbar } from '@/components/navbar';
+import { BottomNav } from '@/components/bottom-nav';
 
 export const metadata: Metadata = {
-  title: 'Myanmar AI Social Commerce Hub | FB & TikTok Inbox',
-  description: 'Low-cost unified chat centralization for Facebook Messenger and TikTok Shop in Myanmar.',
+  title: 'ShweShop AI | Inbox, Orders & Slips',
+  description: 'Sell on Messenger, TikTok and Viber from one inbox: Burmese AI replies, orders, KPay/WavePay slip checking and delivery lists.',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: { capable: true, title: 'ShweShop', statusBarStyle: 'default' },
+  icons: {
+    icon: [{ url: '/icons/icon.svg', type: 'image/svg+xml' }],
+    apple: [{ url: '/icons/icon.svg' }],
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: '#d97706',
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({
   children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+}: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="my">
       <head>
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@300;400;500;600;700&display=swap"
-        />
+        <link rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@300;400;500;600;700&display=swap" />
       </head>
       <body className="min-h-screen bg-slate-50 text-slate-900 flex flex-col antialiased">
         <Providers>
           <Navbar />
-          <main className="flex-1 flex flex-col overflow-hidden">{children}</main>
+          {/* Bottom padding clears the mobile bottom nav + safe area. */}
+          <main className="flex-1 flex flex-col overflow-hidden pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0">
+            {children}
+          </main>
+          <BottomNav />
         </Providers>
       </body>
     </html>
