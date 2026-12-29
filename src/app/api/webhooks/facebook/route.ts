@@ -1,8 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createHmac, timingSafeEqual } from 'crypto';
 import { normalizeBurmese } from '@/lib/burmese-converter';
 import { processCustomerMessage } from '@/lib/gemini-agent';
 import { db } from '@/lib/db';
 import { sendFacebookMessage } from '@/lib/facebook';
+
+
+// Verify Meta's X-Hub-Signature-256 HMAC over the RAW request body.
+// FACEBOOK_APP_SECRET is preferred; FB_APP_SECRET kept for existing deployments.
+function verifyFacebookSignature(rawBody: string, signatureHeader: string | null): boolean {
+  const secret = process.env.FACEBOOK_APP_SECRET || process.env.FB_APP_SECRET;
+  if (!secret) {
+    // Fail closed in production; allow local dev without a secret configured.
+    return process.env.NODE_ENV !== 'production';
+  }
+  if (!signatureHeader?.startsWith('sha256=')) return false;
+  const expected = createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
+  const provided = signatureHeader.slice('sha256='.length);
+  const a = Buffer.from(expected, 'hex');
+  const b = Buffer.from(provided, 'hex');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 // Facebook Webhook Verification Challenge (GET)
 export async function GET(req: NextRequest) {
@@ -24,7 +42,11 @@ export async function GET(req: NextRequest) {
 // Facebook Messenger Inbound Message Receiver & Outbound Dispatcher (POST)
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
+    const rawBody = await req.text();
+    if (!verifyFacebookSignature(rawBody, req.headers.get('x-hub-signature-256'))) {
+      return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
+    }
+    const body = JSON.parse(rawBody);
 
     if (body.object === 'page') {
       for (const entry of body.entry) {
