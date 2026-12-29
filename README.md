@@ -1,68 +1,47 @@
-# 🇲🇲 ShweShop AI — Multi-Channel Social Commerce Inbox for Myanmar
+# ShweShop AI — Myanmar Social Commerce Hub
 
-An ultra low-cost, AI-powered social commerce centralization platform designed specifically for **online sellers in Myanmar**. Centralizes incoming customer chats from **Facebook Messenger** and **TikTok Shop**, with an intelligent Burmese-first AI Sales Agent, live stock/price checking via Google Sheets, township delivery calculators, and instant Telegram order alerts.
+A prototype for Myanmar online sellers: one inbox for Facebook Messenger and
+TikTok messages, a Burmese-first AI sales agent (Google Gemini), township
+delivery rates, KPay/WavePay order workflow, and Telegram order alerts.
 
----
+> **Status: prototype / simulator.** This is not a production SaaS yet.
+> See [docs/P1_PLAN.md](docs/P1_PLAN.md) for the plan to make it a real
+> multi-tenant product (auth + Supabase).
 
-## 🌟 Key Features
+## What is real vs mock today
 
-1. **Unified Facebook & TikTok Live Inbox**
-   - Single workspace to manage Facebook Page messages and TikTok direct messages.
-   - Filter by platform, status, or unread messages.
-   - Real-time conversation streaming.
+| Area | Today |
+|---|---|
+| Inbox UI, catalog/orders/settings pages | Real UI, mock/seed data |
+| Burmese AI agent, Zawgyi→Unicode | Real code, needs `GEMINI_API_KEY` |
+| Facebook/TikTok webhooks | Routes exist, signature-verified (Phase 0); not yet verified against live Meta/TikTok apps |
+| Database | JSON file + browser localStorage. Supabase schema/RLS exists but is **not wired up yet** |
+| Auth / multi-tenancy | Mock shop-switching. Real auth is Phase 2 |
+| Google Sheets | CSV import/export only, no Sheets API sync yet |
+| Payments | Manual KPay/WavePay slip workflow, no gateway |
+| `/api/chat` | Protected by `CHAT_API_KEY` + rate limit; mock shop data |
 
-2. **Burmese AI Sales Agent (Gemini Flash)**
-   - Auto-detects and normalizes **Zawgyi and Unicode** input.
-   - Grounded in real-time product stock counts and prices in MMK.
-   - Natural Burmese business tone (`ရှင်/ခင်ဗျာ`), handling colloquial phrases (`instock shi lr`, `deli fee bl lout ll`).
+## Quick start
 
-3. **2-Way Google Sheets & Web Catalog Sync**
-   - Sellers can update products and stock counts directly in **Google Sheets** or through the web dashboard.
-   - Instant 2-way sync keeps the AI informed of current inventory levels.
-
-4. **Myanmar Township Delivery Matrix**
-   - Pre-configured rates for 45+ Yangon townships, Mandalay, Naypyitaw, and regional highway express gates (အောင်မင်္ဂလာ / ဒဂုံဧရာ ကားဂိတ်ပို့).
-   - Automatically determines COD availability and transit days.
-
-5. **End-to-End Sales Closing & KPay / WavePay Workflow**
-   - Collects Customer Name, Phone Number, Township, Address, and Payment Method.
-   - Shares seller's KBZPay / WavePay details.
-   - Generates order vouchers with one-click payment slip verification.
-
-6. **Instant Free Telegram Seller Alerts**
-   - Sends real-time order alerts and transaction slip previews to the shop owner's Telegram bot without SMS or notification fees.
-
-7. **One-Click Human Takeover**
-   - Seamlessly switch between AI Auto-Response and Manual Staff Mode per conversation.
-
----
-
-## 🚀 Quick Start
-
-### 1. Installation
 ```bash
-# Clone the repository
-git clone <repo-url>
-cd fervent-hawking
-
-# Install dependencies
+git clone https://github.com/Garrett-Bo/myanmar-social-commerce-hub.git
+cd myanmar-social-commerce-hub
 npm install
-```
-
-### 2. Development Server
-```bash
+cp .env.example .env.local   # fill in your own values, never commit them
 npm run dev
 ```
-Open [http://localhost:3000](http://localhost:3000) to access the Unified Live Inbox and Inbound Simulator.
 
----
+Open http://localhost:3000.
 
-## 🛠️ Tech Stack & Ultra-Low Cost Economics
+## Tech
 
-- **Frontend & API**: Next.js 15 (App Router), Tailwind CSS, Lucide React
-- **Database**: Supabase (PostgreSQL + Realtime WebSockets) — *Free Tier*
-- **AI Model**: Google Gemini 2.5 / 3.0 Flash — *~<$3/mo for thousands of customer inquiries*
-- **Catalog**: Google Sheets API v4 — *Free*
-- **Push Alerts**: Telegram Bot API — *100% Free*
+Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS 4,
+Google Gemini, Telegram Bot API. Supabase (PostgreSQL + RLS) planned — see P1 plan.
 
-Total estimated hosting & operational cost: **< $5.00 / month**.
+## Security notes
+
+- Webhooks verify signatures when secrets are configured and fail closed in
+  production when they are not. Set `FACEBOOK_APP_SECRET`,
+  `TIKTOK_WEBHOOK_SECRET`, `TIKTOK_VERIFY_TOKEN`, and `CHAT_API_KEY`.
+- Never commit `.env*` files or `data/` (customer data). Rotate any secret
+  that was ever committed.
