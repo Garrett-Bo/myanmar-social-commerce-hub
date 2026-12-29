@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/context/auth-context';
-import { db } from '@/lib/db';
+import { listProducts, createProduct, adjustProductStock, deleteProduct } from '@/lib/data/products';
 import { Product } from '@/types';
 import { exportProductsToCsv, parseGoogleSheetCsv } from '@/lib/google-sheets';
 import { toBurmeseNumerals } from '@/lib/burmese-converter';
@@ -23,7 +23,9 @@ import {
 
 
 export default function CatalogPage() {
-  const { currentShop } = useAuth();
+  const { currentShop, isDemo } = useAuth();
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncSuccess, setSyncSuccess] = useState(false);
@@ -40,8 +42,12 @@ export default function CatalogPage() {
 
   useEffect(() => {
     async function loadProducts() {
-      const prods = await db.getProducts(currentShop.id);
-      setProducts(prods);
+      setIsLoading(true); setLoadError(null);
+      try {
+        setProducts(await listProducts(currentShop.id));
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : 'Failed to load products');
+      } finally { setIsLoading(false); }
     }
     loadProducts();
   }, [currentShop.id]);
@@ -61,8 +67,7 @@ export default function CatalogPage() {
     e.preventDefault();
     if (!newNameMm.trim()) return;
 
-    const prod: Product = {
-      id: `prod-${Date.now()}`,
+    const input: Omit<Product, 'id'> = {
       shopId: currentShop.id,
       sku: newSku || `SKU-${Math.floor(Math.random() * 8999 + 1000)}`,
       nameMm: newNameMm,
@@ -74,8 +79,13 @@ export default function CatalogPage() {
       isAvailable: parseInt(newStock, 10) > 0,
     };
 
-    await db.addProduct(prod);
-    setProducts([prod, ...products]);
+    try {
+      const prod = await createProduct(input);
+      setProducts([prod, ...products]);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to create product');
+      return;
+    }
     setShowAddModal(false);
     // Reset form
     setNewNameMm('');
@@ -83,7 +93,7 @@ export default function CatalogPage() {
   };
 
   const handleQuickStockUpdate = async (id: string, delta: number) => {
-    await db.updateProductStock(currentShop.id, id, delta);
+    try { await adjustProductStock(currentShop.id, id, delta); } catch (err) { setLoadError(err instanceof Error ? err.message : 'Failed to update stock'); return; }
     setProducts((prev) =>
       prev.map((p) => {
         if (p.id === id) {
@@ -114,6 +124,10 @@ export default function CatalogPage() {
   return (
     <div className="flex-1 bg-slate-50 p-4 sm:p-6 lg:p-8 overflow-y-auto">
       <div className="max-w-7xl mx-auto space-y-6">
+        {isDemo && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">Demo mode — sample catalog. Configure Supabase to use your real products.</p>}
+        {isLoading && <p className="text-xs text-slate-500">Loading products…</p>}
+        {loadError && <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">{loadError}</p>}
+        {!isLoading && !loadError && products.length === 0 && <p className="text-xs text-slate-500">No products yet. Add your first product.</p>}
         {/* Header & Action Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs">
           <div>

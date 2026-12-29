@@ -1,4 +1,4 @@
-# Supabase Setup — ShweShop AI (Phase 1+2)
+# Supabase Setup — ShweShop AI (Phase 1–3)
 
 For Bo. Code is ready; these are the clicks only you can do. Free tier is enough.
 **Never paste the service-role key into chat, GitHub, or any NEXT_PUBLIC_ variable.**
@@ -15,6 +15,7 @@ In the Supabase dashboard: **SQL Editor → New query**, then run each file in o
 1. `supabase/migrations/001_multi_tenant_schema.sql` (shops, channel_connections, products, orders + RLS)
 2. `supabase/migrations/002_shop_members.sql` (user ↔ shop membership)
 3. `supabase/migrations/003_membership_rls.sql` (Phase 2: membership-based RLS, replaces JWT shop_id claim policies)
+4. `supabase/migrations/004_order_audit_and_confirm.sql` (Phase 3: order audit + atomic confirm/stock decrement)
 
 ## 3. Enable magic-link login
 1. **Authentication → Providers → Email**: enable Email provider.
@@ -62,7 +63,18 @@ SUPABASE_SERVICE_ROLE_KEY=<service_role key>
       with Shop A's id it succeeds. Without session or API key: 401.
 - [ ] Staff added by an owner can access that shop; staff cannot add members.
 
+## 8. Phase 3 test checklist (products/orders data layer)
+- [ ] Run migration 004 in the SQL editor.
+- [ ] Signed in as Shop A owner, open Catalog: empty state shows (no mock products).
+- [ ] Add a product; refresh — it persists. Adjust stock +/-; refresh — persisted.
+- [ ] Send a chat message via the app/`/api/chat` with your session + shop id
+      asking about that product — the AI answer uses your real product/price.
+- [ ] Create an order row (SQL editor or Phase 4 webhook), open Orders: it lists.
+- [ ] Confirm the order: status becomes confirmed, product stock decrements,
+      confirming again does not decrement twice, stock never goes negative.
+- [ ] User B cannot see Shop A's products or orders in Catalog/Orders or via SQL.
+- [ ] With Supabase env vars removed, the app still runs in labelled demo mode.
+
 ## What is NOT done yet
-Phase 3 moves products/orders/messages data layer to Supabase queries (chat
-still reads mock shop/products server-side). Until then, do not put real
-customer data in the demo.
+Phase 4 wires real Facebook/TikTok webhooks to create orders, and removes the
+mock JSON store. Until then, do not put real customer data in the demo.

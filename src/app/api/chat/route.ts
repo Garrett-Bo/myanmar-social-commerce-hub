@@ -3,11 +3,13 @@ import { timingSafeEqual } from 'crypto';
 import { processCustomerMessage } from '@/lib/gemini-agent';
 import { INITIAL_PRODUCTS, INITIAL_SHOP } from '@/lib/store';
 import { requireShopMember } from '@/lib/supabase/require-shop-member';
+import { createClient } from '@/lib/supabase/server';
+import { rowToProduct, ProductRow } from '@/lib/data/products';
 
 // Phase 2: authorised by EITHER a signed-in shop member (body.shopId, checked
 // against shop_members) OR the trusted-server CHAT_API_KEY. The browser UI
-// must NOT embed CHAT_API_KEY; it uses the session path. NOTE: shop/products
-// still come from the mock store until Phase 3 data migration.
+// must NOT embed CHAT_API_KEY; it uses the session path. Phase 3: session
+// path loads real shop/products from Supabase; API-key/demo keeps mock.
 
 // Simple in-memory rate limit: 20 requests/minute/IP (per instance).
 const hits = new Map<string, { count: number; resetAt: number }>();
@@ -44,9 +46,35 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    // Phase 3: real mode (session member + shopId) loads that shop's products
+    // from Supabase (RLS + membership already checked). Demo/API-key mode
+    // keeps the mock shop/products.
+    let shop = INITIAL_SHOP;
+    let products = INITIAL_PRODUCTS;
+    if (viaSession && shopId) {
+      const supabase = await createClient();
+      const { data: shopRow } = await supabase
+        .from('shops').select('*').eq('id', shopId).maybeSingle();
+      const { data: productRows, error } = await supabase
+        .from('products').select('*').eq('shop_id', shopId)
+        .eq('is_available', true);
+      if (error) throw new Error(`Failed to load shop products: ${error.message}`);
+      if (shopRow) {
+        shop = {
+          ...INITIAL_SHOP, id: shopRow.id, name: shopRow.name,
+          ownerEmail: shopRow.owner_email,
+          kpayNumber: shopRow.kpay_number ?? undefined,
+          kpayName: shopRow.kpay_name ?? undefined,
+          waveNumber: shopRow.wave_number ?? undefined,
+          waveName: shopRow.wave_name ?? undefined,
+        };
+      }
+      products = (productRows as ProductRow[]).map(rowToProduct);
+    }
+
     const response = await processCustomerMessage(message, {
-      shop: INITIAL_SHOP,
-      products: INITIAL_PRODUCTS,
+      shop,
+      products,
       customerName: customerName || 'Customer',
       conversationHistory: history || [],
     });
