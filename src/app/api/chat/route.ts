@@ -2,12 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { timingSafeEqual } from 'crypto';
 import { processCustomerMessage } from '@/lib/gemini-agent';
 import { INITIAL_PRODUCTS, INITIAL_SHOP } from '@/lib/store';
+import { requireShopMember } from '@/lib/supabase/require-shop-member';
 
-// TODO(Phase 2): replace the shared-secret gate with real Supabase Auth session
-// checks and per-shop membership. The browser UI must NOT embed CHAT_API_KEY;
-// route UI calls through an authenticated server route instead. Until then this
-// endpoint is for trusted server-side/simulator use only — protecting the Gemini
-// billing key takes priority over keeping the mock demo open.
+// Phase 2: authorised by EITHER a signed-in shop member (body.shopId, checked
+// against shop_members) OR the trusted-server CHAT_API_KEY. The browser UI
+// must NOT embed CHAT_API_KEY; it uses the session path. NOTE: shop/products
+// still come from the mock store until Phase 3 data migration.
 
 // Simple in-memory rate limit: 20 requests/minute/IP (per instance).
 const hits = new Map<string, { count: number; resetAt: number }>();
@@ -30,19 +30,19 @@ function keyMatches(provided: string | null, expected: string): boolean {
 }
 
 export async function POST(req: NextRequest) {
-  const apiKey = process.env.CHAT_API_KEY;
-  if (!apiKey) {
-    return NextResponse.json({ error: 'Chat API not configured' }, { status: 503 });
-  }
-  if (!keyMatches(req.headers.get('x-api-key'), apiKey)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
   const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
   if (rateLimited(ip)) {
     return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 });
   }
   try {
-    const { message, customerName, history } = await req.json();
+    const { message, customerName, history, shopId } = await req.json();
+
+    const apiKey = process.env.CHAT_API_KEY;
+    const viaApiKey = Boolean(apiKey) && keyMatches(req.headers.get('x-api-key'), apiKey as string);
+    const viaSession = !viaApiKey && shopId ? await requireShopMember(shopId) : null;
+    if (!viaApiKey && !viaSession) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
 
     const response = await processCustomerMessage(message, {
       shop: INITIAL_SHOP,
