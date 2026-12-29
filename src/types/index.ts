@@ -1,4 +1,4 @@
-export type PlatformType = 'facebook' | 'tiktok';
+export type PlatformType = 'facebook' | 'tiktok' | 'manual';
 
 export type AIStatus = 'auto' | 'paused' | 'human_takeover';
 
@@ -114,7 +114,7 @@ export interface Order {
  * EPHEMERAL CHANNEL TYPES (Zero-Chat Storage Architecture)
  * The types below represent live conversation threads and message payloads fetched
  * on-demand from Facebook Graph API / TikTok API or processed in-memory.
- * STRICT INVARIANT: These are NOT database entities and must NEVER be persisted in the DB.
+ * Phase 4: persisted in Supabase conversations/messages (migration 005) in real mode.
  */
 
 export interface Message {
