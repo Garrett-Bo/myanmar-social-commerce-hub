@@ -4,7 +4,8 @@ import { db } from '@/lib/db';
 import { createAdminClient } from '@/lib/supabase/server';
 import { rowToProduct, type ProductRow } from '@/lib/data/products';
 import type { PlatformType, Shop } from '@/types';
-import { logAiUsage } from '@/lib/admin';
+import { checkDailyAiCap, logReplyUsage } from '@/lib/ai/usage';
+import { capHoldingReply } from '@/lib/ai/rules';
 
 export const isRealMode = Boolean(
   process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -61,6 +62,27 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     throw new Error(`message insert: ${msgErr.message}`);
   }
 
+  // Human takeover: inbound is stored above; AI stays silent until resumed.
+  if (conv.ai_paused || conv.ai_status !== 'auto') {
+    await supabase.from('conversations')
+      .update({ unread_count: (conv.unread_count ?? 0) + 1 }).eq('id', conv.id);
+    return null;
+  }
+  // Per-shop daily AI cap: rules/holding reply only, never unlimited AI.
+  const cap = await checkDailyAiCap(shop.id);
+  if (cap.capped) {
+    const holding = capHoldingReply(shop.name);
+    await supabase.from('messages').insert({
+      shop_id: shop.id, conversation_id: conv.id, platform: msg.platform,
+      sender_type: 'ai', raw_content: holding, normalized_content: holding,
+    });
+    await supabase.from('conversations').update({
+      last_message: holding, last_message_at: new Date().toISOString(),
+      unread_count: (conv.unread_count ?? 0) + 1,
+    }).eq('id', conv.id);
+    return { reply: holding, accessToken: channel.access_token, shopName: shop.name };
+  }
+
   const { data: productRows } = await supabase.from('products').select('*')
     .eq('shop_id', shop.id).eq('is_available', true);
   const { data: historyRows } = await supabase.from('messages').select('*')
@@ -84,6 +106,6 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     last_message: ai.replyTextMm, last_message_at: new Date().toISOString(),
   }).eq('id', conv.id);
 
-  void logAiUsage(shop.id);
+  void logReplyUsage(shop.id, ai);
   return { reply: ai.replyTextMm, accessToken: channel.access_token, shopName: shop.name };
 }

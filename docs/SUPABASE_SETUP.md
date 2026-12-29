@@ -1,4 +1,4 @@
-# Supabase Setup — ShweShop AI (Phase 1–3)
+# Supabase Setup — ShweShop AI
 
 For Bo. Code is ready; these are the clicks only you can do. Free tier is enough.
 **Never paste the service-role key into chat, GitHub, or any NEXT_PUBLIC_ variable.**
@@ -16,6 +16,9 @@ In the Supabase dashboard: **SQL Editor → New query**, then run each file in o
 2. `supabase/migrations/002_shop_members.sql` (user ↔ shop membership)
 3. `supabase/migrations/003_membership_rls.sql` (Phase 2: membership-based RLS, replaces JWT shop_id claim policies)
 4. `supabase/migrations/004_order_audit_and_confirm.sql` (Phase 3: order audit + atomic confirm/stock decrement)
+5. `supabase/migrations/005_conversations_messages.sql` (Phase 4: inbox conversations/messages)
+6. `supabase/migrations/006_billing_usage.sql` (admin/pricing: subscriptions, AI usage, top-ups, payments, audit)
+7. `supabase/migrations/007_delivery_takeover.sql` (slip metadata, per-shop delivery fees, COD/prepaid, human takeover `ai_paused`, AI provider metering `source`, per-shop daily cap)
 
 ## 3. Enable magic-link login
 1. **Authentication → Providers → Email**: enable Email provider.
@@ -87,3 +90,33 @@ mock JSON store. Until then, do not put real customer data in the demo.
 4. Send a Messenger message to the Page; check `conversations` + `messages` rows and the AI reply in the inbox.
 5. Resend/retry the same webhook event: still one message row (idempotency on platform_message_id).
 6. TikTok: confirm live payload shape + signature header before relying on it; extraction is conservative.
+
+## Migration 007 checklist — slips, delivery, takeover, PWA, AI provider
+
+- [ ] Run `007_delivery_takeover.sql` after 001–006 (safe to re-run).
+- [ ] Orders: open an order, **Check slip**, upload a KPay/WavePay slip.
+      With no AI key configured it must say so and manual entry must work;
+      amount matching the order total shows green, a different amount red.
+      Confirm runs the existing confirm flow (stock decrements once).
+- [ ] Slip image storage is **not** wired yet: only metadata is saved.
+      TODO when ready: create a private Storage bucket `payment-slips`
+      (member-only policies, path `<shop_id>/<order_id>/<uuid>.jpg`) and
+      fill `payment_slips.storage_path`.
+- [ ] Settings → Delivery fees: add default township fees, edit one fee,
+      toggle COD off for a township, refresh — values persist.
+- [ ] Orders → Rider list: confirmed orders listed, COD collect total
+      correct, Print gives a plain table (no app chrome).
+- [ ] Inbox: pause AI on a conversation, send a customer message —
+      it appears in the inbox, AI does not reply. Reply manually —
+      AI stays paused. Resume AI — replies resume.
+- [ ] AI provider: set `AI_PROVIDER` + that provider's key (see
+      `docs/AI_PROVIDERS.md`). Check `ai_usage_events` rows carry
+      provider/model/tokens. Daily cap: `shops.ai_daily_reply_cap` or
+      `AI_DAILY_CAP_DEFAULT`.
+- [ ] PWA: manifest + theme colour are in place; generate
+      `public/icons/icon-192.png` and `icon-512.png` from
+      `public/icons/icon.svg` before relying on install prompts.
+      No service worker is shipped yet (deliberate: avoids stale-cache
+      bugs; add one only with an update strategy). Set
+      `NEXT_PUBLIC_ADMIN_EMAILS` (same emails as `ADMIN_EMAILS`) so the
+      Admin item appears in mobile bottom nav for admins.

@@ -105,6 +105,7 @@ export interface Order {
   deliveryFeeMmk: number;
   totalMmk: number;
   paymentMethod: PaymentMethod;
+  paymentType?: 'cod' | 'prepaid'; // migration 007; derived from paymentMethod when absent
   paymentSlipUrl?: string;
   status: OrderStatus;
   createdAt: string;
@@ -135,6 +136,7 @@ export interface Conversation {
   customerName: string;
   customerAvatar?: string;
   aiStatus: AIStatus;
+  aiPaused?: boolean; // migration 007, synced with aiStatus
   lastMessage: string;
   lastMessageAt: string;
   unreadCount: number;
@@ -161,3 +163,31 @@ export interface TownshipDeliveryInfo {
   estimatedDays?: string;
 }
 
+
+export interface DeliveryFee {
+  id: string;
+  shopId: string;
+  township: string;
+  region?: string;
+  feeMmk: number;
+  codAvailable: boolean;
+  estDays?: string;
+  isActive: boolean;
+}
+
+export interface PaymentSlip {
+  id: string;
+  shopId: string;
+  orderId?: string;
+  conversationId?: string;
+  method: 'kpay' | 'wavepay' | 'other';
+  amountMmk?: number;
+  senderName?: string;
+  senderPhone?: string;
+  transactionId?: string;
+  imageName?: string;
+  source: 'manual' | 'ai_vision';
+  matchStatus: 'matched' | 'mismatch' | 'manual_review';
+  status: 'pending' | 'confirmed' | 'rejected';
+  createdAt?: string;
+}

@@ -19,6 +19,7 @@ export type OrderRow = {
   subtotal_mmk: number | string; delivery_fee_mmk: number | string;
   total_mmk: number | string; payment_method: string;
   payment_slip_url: string | null; status: string; created_at: string;
+  payment_type?: string | null;
 };
 
 export function rowToOrder(r: OrderRow): Order {
@@ -33,6 +34,8 @@ export function rowToOrder(r: OrderRow): Order {
     deliveryFeeMmk: Number(r.delivery_fee_mmk),
     totalMmk: Number(r.total_mmk),
     paymentMethod: r.payment_method as PaymentMethod,
+    paymentType: (r.payment_type === 'cod' || r.payment_type === 'prepaid')
+      ? r.payment_type : (r.payment_method === 'cod' ? 'cod' : 'prepaid'),
     paymentSlipUrl: r.payment_slip_url ?? undefined,
     status: r.status as OrderStatus,
     createdAt: r.created_at,

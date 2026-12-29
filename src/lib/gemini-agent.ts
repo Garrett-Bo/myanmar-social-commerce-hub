@@ -3,6 +3,8 @@ import { lookupTownshipDelivery, isRegionalPrepaidOnly } from './myanmar-townshi
 import { Product, Shop, Order, OrderItem, PaymentMethod, TownshipDeliveryInfo, ChannelConnection } from '@/types';
 import { db } from './db';
 import { sendTelegramOrderAlert } from './telegram';
+import { generateAiText, getAiProviderConfig } from './ai/provider';
+import { matchRuleReply } from './ai/rules';
 
 export type IntentType =
   | 'greeting'
@@ -60,6 +62,13 @@ export interface AgentResponse {
   orderDraft?: Partial<Order>;
   completedOrder?: Order;
   voucherText?: string;
+  // Cost metering (migration 006/007): which path produced this reply.
+  aiSource?: 'ai' | 'rule';
+  aiProvider?: string;
+  aiModel?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  costMmk?: number;
 }
 
 /**
@@ -748,73 +757,68 @@ export async function processCustomerMessage(
   }
 
   // --------------------------------------------------------------------------
-  // 3-TIER ZERO-MARGINAL-COST AI ROUTER
-  // Tier 0: Local Heuristic NLP ($0.00 cost, <1ms) handles high-confidence intents.
-  // Tier 1 / 2: Gemini 2.5 Flash with token budget (max 150 tokens) for ambiguous chat or merchant BYOK.
+  // RULES BEFORE AI, THEN PROVIDER SWITCH (AI_PROVIDER=qwen|gemini|openai)
+  // Greeting / matched price / matched delivery / configured hours are
+  // answered by zero-cost templates first. Only ambiguous chat reaches a
+  // model; unconfigured/failing providers fall through to the rule engine.
   // --------------------------------------------------------------------------
-  const apiKey = context.shop.geminiApiKey || process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY;
+  if (!isPrepaidViolation) {
+    const ruleReply = matchRuleReply({
+      normalizedInput, intent, shop: context.shop, products: context.products,
+      matchedProducts, matchedDelivery, customerName, isOrderIntent,
+    });
+    if (ruleReply) {
+      return {
+        replyText: ruleReply, replyTextMm: ruleReply, intent, confidence,
+        detectedTownship: matchedDelivery?.nameEn,
+        deliveryFeeMmk: matchedDelivery?.standardFeeMmk,
+        isOrderIntent,
+        detectedItems: orderItems.map((it) => ({ productId: it.productId, quantity: it.quantity })),
+        orderDraft, aiSource: 'rule', aiProvider: 'rule', costMmk: 0,
+      };
+    }
+  }
+
+  const providerCfg = getAiProviderConfig(context.shop.geminiApiKey);
   const isMerchantByok = !!context.shop.geminiApiKey;
   const isAmbiguousQuery = confidence < 0.8 || intent === 'general_inquiry';
 
-  if (apiKey && !isPrepaidViolation && (isMerchantByok || isAmbiguousQuery)) {
-    try {
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey });
-
-      const catalogContext = context.products
-        .map(
-          (p) =>
-            `- [${p.sku}] ${p.nameMm} (${p.nameEn}): ${p.priceMmk.toLocaleString()} MMK (Stock: ${
-              p.stockQuantity > 0 ? `${p.stockQuantity} in-stock` : 'OUT OF STOCK'
-            })`
-        )
-        .join('\n');
-
-      const systemInstruction = `You are a polite, helpful Burmese online shop sales assistant (မင်မင်) for "${context.shop.name}".
-Language rule: ALWAYS reply in standard Myanmar Unicode with a polite, warm tone using 'ရှင်' or 'ခင်ဗျာ'. Keep replies concise (under 3 sentences).
+  if (providerCfg.configured && !isPrepaidViolation && (isMerchantByok || isAmbiguousQuery)) {
+    const catalogContext = context.products
+      .map((p) => `- [${p.sku}] ${p.nameMm} (${p.nameEn}): ${p.priceMmk.toLocaleString()} MMK (Stock: ${p.stockQuantity > 0 ? `${p.stockQuantity} in-stock` : 'OUT OF STOCK'})`)
+      .join('\n');
+    const systemInstruction = `You are a polite, helpful Burmese online shop sales assistant for "${context.shop.name}".
+Language rule: ALWAYS reply in standard Myanmar Unicode with a polite, warm tone. Keep replies concise (under 3 sentences).
 Shop Payment Details: KPay (${context.shop.kpayNumber} - ${context.shop.kpayName}), WavePay (${context.shop.waveNumber} - ${context.shop.waveName}), Cash on Delivery (COD) for Yangon/Mandalay.
-
 Current Product Catalog & Stock:
 ${catalogContext}
-
-Delivery Fee Knowledge:
-- Yangon downtown/inner: 2,500 - 3,500 MMK (1-2 days, COD available)
-- Mandalay: 3,000 - 3,500 MMK (1-2 days, COD available)
-- Other States/Highway express gates: 3,500 - 5,500 MMK (Prepaid KPay only)
-
+Delivery: Yangon 2,500-3,500 MMK (1-2 days, COD), Mandalay 3,000-3,500 MMK (COD), other states/highway gates prepaid KPay/WavePay only.
 Customer Name: ${context.customerName || 'Customer'}
 Customer Intent Detected: ${intent}`;
-
-      const history = context.conversationHistory || [];
-      const contents = [
-        ...history.map((h) => ({
-          role: h.role === 'user' ? 'user' : 'model',
-          parts: [{ text: h.content }],
+    const ai = await generateAiText({
+      system: systemInstruction,
+      messages: [
+        ...(context.conversationHistory || []).map((h) => ({
+          role: h.role === 'user' ? 'user' as const : 'assistant' as const, content: h.content,
         })),
-        { role: 'user', parts: [{ text: normalizedInput }] },
-      ];
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: contents as any,
-        config: { systemInstruction, temperature: 0.3, maxOutputTokens: 150 },
-      });
-
-      const replyText = response.text || '';
+        { role: 'user' as const, content: normalizedInput },
+      ],
+      maxTokens: 300,
+      shopGeminiKey: context.shop.geminiApiKey,
+    });
+    if (ai?.text) {
       return {
-        replyText,
-        replyTextMm: replyText,
-        intent,
-        confidence,
+        replyText: ai.text, replyTextMm: ai.text, intent, confidence,
         detectedTownship: matchedDelivery?.nameEn,
         deliveryFeeMmk: matchedDelivery?.standardFeeMmk,
         isOrderIntent,
         detectedItems: orderItems.map((it) => ({ productId: it.productId, quantity: it.quantity })),
         orderDraft,
+        aiSource: 'ai', aiProvider: ai.provider, aiModel: ai.model,
+        inputTokens: ai.inputTokens, outputTokens: ai.outputTokens, costMmk: ai.costMmk,
       };
-    } catch (err) {
-      console.warn('Gemini API call fallback to local rule-engine:', err);
     }
+    // Provider unconfigured/failed: deterministic fallback below (never breaks).
   }
 
   // --------------------------------------------------------------------------
@@ -915,6 +919,6 @@ Customer Intent Detected: ${intent}`;
     deliveryFeeMmk: matchedDelivery?.standardFeeMmk,
     isOrderIntent,
     detectedItems: orderItems.map((it) => ({ productId: it.productId, quantity: it.quantity })),
-    orderDraft,
+    orderDraft, aiSource: 'rule', aiProvider: 'rule', costMmk: 0,
   };
 }
