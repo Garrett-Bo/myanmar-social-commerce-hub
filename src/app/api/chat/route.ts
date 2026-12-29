@@ -5,7 +5,8 @@ import { INITIAL_PRODUCTS, INITIAL_SHOP } from '@/lib/store';
 import { requireShopMember } from '@/lib/supabase/require-shop-member';
 import { createClient } from '@/lib/supabase/server';
 import { rowToProduct, ProductRow } from '@/lib/data/products';
-import { logAiUsage } from '@/lib/admin';
+import { checkDailyAiCap, logReplyUsage } from '@/lib/ai/usage';
+import { capHoldingReply } from '@/lib/ai/rules';
 
 // Phase 2: authorised by EITHER a signed-in shop member (body.shopId, checked
 // against shop_members) OR the trusted-server CHAT_API_KEY. The browser UI
@@ -38,7 +39,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 });
   }
   try {
-    const { message, customerName, history, shopId } = await req.json();
+    const { message, customerName, history, shopId, conversationId } = await req.json();
 
     const apiKey = process.env.CHAT_API_KEY;
     const viaApiKey = Boolean(apiKey) && keyMatches(req.headers.get('x-api-key'), apiKey as string);
@@ -73,6 +74,27 @@ export async function POST(req: NextRequest) {
       products = (productRows as ProductRow[]).map(rowToProduct);
     }
 
+    // Human takeover: if this conversation is paused, store nothing here and
+    // return no AI reply (webhook path stores inbound; see webhooks/process).
+    if (viaSession && shopId && conversationId) {
+      const supabase = await createClient();
+      const { data: conv } = await supabase.from('conversations')
+        .select('ai_paused, ai_status').eq('id', conversationId).eq('shop_id', shopId).maybeSingle();
+      if (conv && (conv.ai_paused || conv.ai_status !== 'auto')) {
+        return NextResponse.json({ paused: true, replyText: '', replyTextMm: '',
+          message: 'AI is paused for this conversation (human takeover).' });
+      }
+    }
+    // Per-shop daily AI cap (never unlimited).
+    if (viaSession && shopId) {
+      const cap = await checkDailyAiCap(shopId);
+      if (cap.capped) {
+        const holding = capHoldingReply(shop.name);
+        return NextResponse.json({ capped: true, replyText: holding, replyTextMm: holding,
+          aiSource: 'rule', message: `Daily AI cap reached (${cap.used}/${cap.cap}).` });
+      }
+    }
+
     const response = await processCustomerMessage(message, {
       shop,
       products,
@@ -80,7 +102,7 @@ export async function POST(req: NextRequest) {
       conversationHistory: history || [],
     });
 
-    if (viaSession && shopId) void logAiUsage(shopId);
+    if (viaSession && shopId) void logReplyUsage(shopId, response);
     return NextResponse.json(response);
   } catch (err) {
     console.error('Chat API Error:', err);
