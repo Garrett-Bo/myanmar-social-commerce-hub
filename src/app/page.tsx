@@ -3,7 +3,8 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/context/auth-context';
 import { db } from '@/lib/db';
 import { getEphemeralConversations, getEphemeralMessages } from '@/lib/store';
-import { isSupabaseConfigured, listConversations, listMessages } from '@/lib/data/conversations';
+import { isSupabaseConfigured, listConversations, listMessages, setAiPaused, sendManualReply } from '@/lib/data/conversations';
+import { SlipPanel } from '@/components/slip-panel';
 import { Conversation, Message, Product } from '@/types';
 import { processCustomerMessage } from '@/lib/gemini-agent';
 import { normalizeBurmese, toBurmeseNumerals } from '@/lib/burmese-converter';
@@ -14,25 +15,21 @@ import {
   Sparkles,
   ShoppingBag,
   Clock,
-  Phone,
   MapPin,
   CheckCircle2,
   AlertCircle,
-  Smartphone,
   MessageSquare,
   Play,
-  Share2,
   Receipt,
-  Tag,
 } from 'lucide-react';
 import { FacebookIcon, TikTokIcon } from '@/components/icons';
 
 const BURMESE_QUICK_REPLIES = [
-  { label: '🛍️ ဆီရမ် ဈေးဘယ်လောက်လဲ', query: 'Serum ဈေးဘယ်လောက်လဲရှင့်? instock ရှိလား?' },
-  { label: '🚚 စမ်းချောင်း ပို့ခ ဘယ်လောက်လဲ', query: 'စမ်းချောင်းမြို့နယ် ပို့ခ ဘယ်လောက်ကျမလဲ?' },
-  { label: '💳 KPay နဲ့ ရှင်းမယ်', query: 'Lip tint ၁ ဘူး KPay နဲ့ ဝယ်ပါမယ်' },
-  { label: '📦 COD ရလား', query: 'ပစ္စည်းရောက်မှ ငွေချေ (COD) ရလားခင်ဗျာ?' },
-  { label: '🚌 မန္တလေး ကားဂိတ်ပို့', query: 'မန္တလေး ကားဂိတ်ကနေ ပို့ပေးလို့ရမလား?' },
+  { label: 'ဆီရမ် ဈေးဘယ်လောက်လဲ', query: 'Serum ဈေးဘယ်လောက်လဲရှင့်? instock ရှိလား?' },
+  { label: 'စမ်းချောင်း ပို့ခ ဘယ်လောက်လဲ', query: 'စမ်းချောင်းမြို့နယ် ပို့ခ ဘယ်လောက်ကျမလဲ?' },
+  { label: 'KPay နဲ့ ရှင်းမယ်', query: 'Lip tint ၁ ဘူး KPay နဲ့ ဝယ်ပါမယ်' },
+  { label: 'COD ရလား', query: 'ပစ္စည်းရောက်မှ ငွေချေ (COD) ရလားခင်ဗျာ?' },
+  { label: 'မန္တလေး ကားဂိတ်ပို့', query: 'မန္တလေး ကားဂိတ်ကနေ ပို့ပေးလို့ရမလား?' },
 ];
 
 const SIMULATOR_PERSONAS = [
@@ -67,10 +64,10 @@ function BurmeseVoucherPreview({ content }: { content: string }) {
   if (!hasVoucher) return null;
 
   return (
-    <div className="mt-3 p-3.5 rounded-xl receipt-paper voucher-sawtooth text-xs text-slate-800 shadow-sm border border-amber-300/80">
-      <div className="flex items-center justify-between border-b border-dashed border-amber-300/80 pb-2 mb-2">
+    <div className="mt-3 p-3.5 rounded-lg receipt-paper text-xs text-slate-800">
+      <div className="flex items-center justify-between border-b border-dashed border-slate-300 pb-2 mb-2">
         <div className="flex items-center space-x-1.5">
-          <span className="text-amber-600 font-bold text-sm">⚜️</span>
+          <Receipt className="w-4 h-4 text-amber-600" />
           <span className="font-bold text-amber-950 burmese-heading tracking-tight">
             တရားဝင် အော်ဒါဘောက်ချာ (Order Voucher)
           </span>
@@ -82,9 +79,9 @@ function BurmeseVoucherPreview({ content }: { content: string }) {
       <div className="text-[11px] text-slate-700 burmese-text whitespace-pre-wrap leading-relaxed">
         {content}
       </div>
-      <div className="mt-2.5 pt-2 border-t border-dashed border-amber-300/80 flex items-center justify-between text-[10px] text-slate-500 font-medium">
+      <div className="mt-2.5 pt-2 border-t border-dashed border-slate-300 flex items-center justify-between text-[10px] text-slate-500 font-medium">
         <span>Myanmar Social Commerce</span>
-        <span className="font-bold text-amber-800">ShweShop Hub Certified</span>
+        <span className="font-bold text-amber-800">ShweShop AI</span>
       </div>
     </div>
   );
@@ -102,6 +99,7 @@ export default function UnifiedInboxPage() {
   const [isAiProcessing, setIsAiProcessing] = useState(false);
   const [inboxError, setInboxError] = useState('');
   const [inboxLoading, setInboxLoading] = useState(false);
+  const [showSlipPanel, setShowSlipPanel] = useState(false);
 
   // Load tenant-scoped data when currentShop changes
   useEffect(() => {
@@ -161,17 +159,20 @@ export default function UnifiedInboxPage() {
     return c.platform === filterPlatform;
   });
 
-  // Toggle AI Automation vs Human Takeover
-  const toggleAiStatus = (convId: string) => {
-    setConversations((prev) =>
-      prev.map((c) => {
-        if (c.id === convId) {
-          const newStatus = c.aiStatus === 'auto' ? 'human_takeover' : 'auto';
-          return { ...c, aiStatus: newStatus };
-        }
-        return c;
-      })
-    );
+  // Human takeover toggle: pause/resume AI for this conversation.
+  // Persisted to conversations.ai_paused/ai_status in real mode; the
+  // webhook processor checks it and stores inbound without AI replying.
+  const toggleAiStatus = async (convId: string) => {
+    const conv = conversations.find((c) => c.id === convId);
+    if (!conv) return;
+    const paused = conv.aiStatus === 'auto';
+    setConversations((prev) => prev.map((c) => c.id === convId
+      ? { ...c, aiStatus: paused ? 'human_takeover' : 'auto', aiPaused: paused } : c));
+    try { await setAiPaused(convId, paused); }
+    catch (e: any) {
+      setInboxError(e?.message || 'Failed to update AI pause');
+      setConversations((prev) => prev.map((c) => c.id === convId ? conv : c));
+    }
   };
 
   // Human Staff Sends a Manual Message
@@ -192,9 +193,14 @@ export default function UnifiedInboxPage() {
       [activeConversation.id]: [...(prev[activeConversation.id] || []), newMsg],
     }));
 
+    // Sending manually = human takeover: AI pauses for this conversation
+    // until the seller explicitly resumes it.
     setConversations((prev) =>
-      prev.map((c) => (c.id === activeConversation.id ? { ...c, lastMessage: inputText, lastMessageAt: 'Just now' } : c))
+      prev.map((c) => (c.id === activeConversation.id
+        ? { ...c, lastMessage: inputText, lastMessageAt: 'Just now', aiStatus: 'human_takeover', aiPaused: true } : c))
     );
+    sendManualReply(activeConversation, inputText)
+      .catch((e: any) => setInboxError(e?.message || 'Reply saved locally only'));
 
     setInputText('');
   };
@@ -210,10 +216,6 @@ export default function UnifiedInboxPage() {
       platform: simChannel,
       customerPlatformId: `${simChannel}_usr_${Math.floor(Math.random() * 8999 + 1000)}`,
       customerName: simCustomerName,
-      customerAvatar:
-        simChannel === 'facebook'
-          ? 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop'
-          : 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=100&h=100&fit=crop',
       aiStatus: 'auto',
       lastMessage: simMessage,
       lastMessageAt: 'Just now',
@@ -278,35 +280,35 @@ export default function UnifiedInboxPage() {
   };
 
   return (
-    <div className="flex-1 flex flex-col lg:flex-row h-[calc(100vh-4rem)] overflow-hidden bg-slate-100">
+    <div className="flex-1 flex flex-col lg:flex-row h-[calc(100dvh-3.5rem-3.5rem)] lg:h-[calc(100dvh-3.5rem)] overflow-hidden bg-slate-100">
       {/* 1. LEFT SIDEBAR: Conversations List & Filters */}
       <div className="w-full lg:w-80 bg-white border-r border-slate-200 flex flex-col shrink-0">
         {/* Filter Tabs */}
         <div className="p-3 border-b border-slate-200">
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-sm font-bold text-slate-800 flex items-center">
-              <MessageSquare className="w-4 h-4 mr-1.5 text-indigo-600" />
+              <MessageSquare className="w-4 h-4 mr-1.5 text-amber-600" />
               Inbox ({conversations.length}){inboxLoading ? ' …' : ''}{inboxError ? ` — ${inboxError}` : ''}{!isSupabaseConfigured ? ' (demo)' : ''}
             </h2>
-            <span className="text-xs px-2 py-0.5 bg-indigo-50 text-indigo-700 font-medium rounded-full">
+            <span className="text-xs px-2 py-0.5 bg-slate-100 text-slate-700 font-medium rounded-full">
               Myanmar Live
             </span>
           </div>
           <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-lg text-xs font-medium text-slate-600">
             <button
               onClick={() => setFilterPlatform('all')}
-              className={`py-1 rounded-md transition-all ${
-                filterPlatform === 'all' ? 'bg-white text-indigo-600 shadow-xs font-semibold' : 'hover:text-slate-900'
+              className={`min-h-11 py-1 rounded-md transition-all ${
+                filterPlatform === 'all' ? 'bg-white text-amber-600 shadow-xs font-semibold' : 'hover:text-slate-900'
               }`}
             >
               All Channels
             </button>
             <button
               onClick={() => setFilterPlatform('facebook')}
-              className={`py-1 rounded-md flex items-center justify-center space-x-1 transition-all ${
+              className={`min-h-11 py-1 rounded-md flex items-center justify-center space-x-1 transition-all ${
                 filterPlatform === 'facebook'
-                  ? 'bg-blue-600 text-white shadow-xs font-semibold'
-                  : 'hover:text-blue-600'
+                  ? 'bg-slate-900 text-white shadow-xs font-semibold'
+                  : 'hover:text-slate-900'
               }`}
             >
               <FacebookIcon className="w-3 h-3" />
@@ -314,7 +316,7 @@ export default function UnifiedInboxPage() {
             </button>
             <button
               onClick={() => setFilterPlatform('tiktok')}
-              className={`py-1 rounded-md flex items-center justify-center space-x-1 transition-all ${
+              className={`min-h-11 py-1 rounded-md flex items-center justify-center space-x-1 transition-all ${
                 filterPlatform === 'tiktok'
                   ? 'bg-black text-white shadow-xs font-semibold'
                   : 'hover:text-slate-900'
@@ -340,16 +342,12 @@ export default function UnifiedInboxPage() {
               >
                 {/* Avatar with Platform Badge */}
                 <div className="relative shrink-0">
-                  <img
-                    src={conv.customerAvatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop'}
-                    alt={conv.customerName}
-                    className={`w-11 h-11 rounded-full object-cover border border-slate-200 ${
-                      conv.platform === 'facebook' ? 'ring-2 ring-blue-500/30' : 'ring-2 ring-pink-500/30'
-                    }`}
-                  />
+                  <div aria-hidden className="w-11 h-11 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-sm font-bold text-slate-600">
+                    {(conv.customerName || '?').trim().charAt(0).toUpperCase()}
+                  </div>
                   <div
                     className={`absolute -bottom-1 -right-1 p-0.5 rounded-full text-white ${
-                      conv.platform === 'facebook' ? 'bg-blue-600' : 'bg-black'
+                      'bg-slate-900'
                     }`}
                   >
                     {conv.platform === 'facebook' ? (
@@ -380,12 +378,12 @@ export default function UnifiedInboxPage() {
                     {conv.aiStatus === 'auto' ? (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold badge-jade">
                         <Bot className="w-2.5 h-2.5 mr-1 text-emerald-600" />
-                        AI Auto-Replying
+                        AI on
                       </span>
                     ) : (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold badge-shwe">
                         <User className="w-2.5 h-2.5 mr-1 text-amber-600" />
-                        Human Takeover
+                        AI paused · you
                       </span>
                     )}
 
@@ -410,11 +408,9 @@ export default function UnifiedInboxPage() {
             {/* Chat Header */}
             <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
               <div className="flex items-center space-x-3">
-                <img
-                  src={activeConversation?.customerAvatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop'}
-                  alt={activeConversation?.customerName}
-                  className="w-10 h-10 rounded-full object-cover border border-slate-200"
-                />
+                <div aria-hidden className="w-10 h-10 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-sm font-bold text-slate-600 shrink-0">
+                {(activeConversation?.customerName || '?').trim().charAt(0).toUpperCase()}
+              </div>
                 <div>
                   <div className="flex items-center space-x-2">
                     <h3 className="font-bold text-slate-900 text-base">
@@ -422,7 +418,7 @@ export default function UnifiedInboxPage() {
                     </h3>
                     <span
                       className={`px-2 py-0.5 text-xs font-semibold rounded-full text-white flex items-center space-x-1 ${
-                        activeConversation?.platform === 'facebook' ? 'bg-blue-600' : 'bg-black'
+                        'bg-slate-900'
                       }`}
                     >
                       {activeConversation?.platform === 'facebook' ? 'Facebook' : 'TikTok Shop'}
@@ -433,7 +429,7 @@ export default function UnifiedInboxPage() {
                     {activeConversation?.customerTownship && (
                       <>
                         <span>•</span>
-                        <span className="text-indigo-600 font-medium">
+                        <span className="text-amber-600 font-medium">
                           Township: {activeConversation.customerTownship}
                         </span>
                       </>
@@ -446,7 +442,7 @@ export default function UnifiedInboxPage() {
               <div className="flex items-center space-x-3">
                 <button
                   onClick={() => toggleAiStatus(activeConversation.id)}
-                  className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+                  className={`flex items-center gap-1.5 min-h-11 px-3 rounded-lg text-xs font-semibold border ${
                     activeConversation?.aiStatus === 'auto'
                       ? 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
                       : 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
@@ -455,12 +451,12 @@ export default function UnifiedInboxPage() {
                   {activeConversation?.aiStatus === 'auto' ? (
                     <>
                       <Bot className="w-4 h-4 text-emerald-600" />
-                      <span>AI Handling (Click to Takeover)</span>
+                      <span>AI on — tap to take over</span>
                     </>
                   ) : (
                     <>
                       <User className="w-4 h-4 text-amber-600" />
-                      <span>Manual Mode (Click for AI Auto)</span>
+                      <span>AI paused — tap to resume AI</span>
                     </>
                   )}
                 </button>
@@ -484,7 +480,7 @@ export default function UnifiedInboxPage() {
                         {isCustomer
                           ? activeConversation?.customerName
                           : isAi
-                          ? 'Gemini Flash Sales AI'
+                          ? 'AI assistant'
                           : 'Staff Agent'}
                       </span>
                       <span>•</span>
@@ -494,9 +490,9 @@ export default function UnifiedInboxPage() {
                     <div
                       className={`max-w-xl rounded-2xl px-4 py-3 text-sm burmese-text leading-relaxed whitespace-pre-line shadow-xs transition-all ${
                         isCustomer
-                          ? 'bg-[#fdfcf9] border border-amber-200/60 text-slate-900 rounded-tl-xs shadow-slate-200/50'
+                          ? 'bg-white border border-slate-200 text-slate-900 rounded-tl-xs'
                           : isAi
-                          ? 'bg-gradient-to-br from-indigo-700 via-indigo-600 to-violet-700 text-white rounded-tr-xs shadow-indigo-200/40'
+                          ? 'bg-slate-900 text-white rounded-tr-xs'
                           : 'bg-slate-900 text-white rounded-tr-xs'
                       }`}
                     >
@@ -516,6 +512,22 @@ export default function UnifiedInboxPage() {
                 </div>
               )}
             </div>
+
+            {activeConversation?.aiStatus !== 'auto' && (
+              <div className="px-4 py-2.5 bg-amber-50 border-t border-amber-200 text-xs font-semibold text-amber-900 flex items-center justify-between gap-3">
+                <span>AI is paused for this conversation. New customer messages are saved, AI will not reply.</span>
+                <button type="button" onClick={() => toggleAiStatus(activeConversation.id)}
+                  className="shrink-0 min-h-11 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold">
+                  Resume AI
+                </button>
+              </div>
+            )}
+            {showSlipPanel && (
+              <div className="p-4 border-t border-slate-200 bg-white max-h-[55vh] overflow-y-auto">
+                <h4 className="text-sm font-bold text-slate-900 mb-2">Check KPay / WavePay slip</h4>
+                <SlipPanel shopId={currentShop.id} conversationId={activeConversation?.id} />
+              </div>
+            )}
 
             {/* Burmese Quick Reply Action Chips */}
             <div className="px-3 py-2 bg-slate-50/90 border-t border-slate-200 flex items-center space-x-1.5 overflow-x-auto text-[11px]">
@@ -548,14 +560,20 @@ export default function UnifiedInboxPage() {
                   onKeyDown={(e) => e.key === 'Enter' && handleSendManualMessage()}
                   placeholder={
                     activeConversation?.aiStatus === 'auto'
-                      ? 'Type to reply manually (AI is currently actively answering)...'
-                      : 'Type a message as staff agent...'
+                      ? 'Reply manually — sending pauses AI for this chat'
+                      : 'Reply as staff (AI paused)'
                   }
-                  className="flex-1 px-4 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 bg-slate-50/60 burmese-text"
+                  className="flex-1 min-w-0 min-h-11 px-3 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white burmese-text"
                 />
+                <button type="button" onClick={() => setShowSlipPanel((v) => !v)}
+                  aria-pressed={showSlipPanel}
+                  className={`min-h-11 px-3 rounded-lg border text-sm font-semibold flex items-center gap-1.5 shrink-0 ${
+                    showSlipPanel ? 'bg-amber-50 border-amber-300 text-amber-800' : 'border-slate-300 text-slate-700'}`}>
+                  <Receipt className="w-4 h-4" /><span className="hidden sm:inline">Slip</span>
+                </button>
                 <button
                   onClick={handleSendManualMessage}
-                  className="px-4 py-2.5 bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white rounded-xl text-sm font-semibold transition-all flex items-center space-x-1.5 shadow-sm shadow-amber-200/50"
+                  className="px-4 py-2.5 min-h-11 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-semibold flex items-center gap-1.5 px-4"
                 >
                   <Send className="w-4 h-4" />
                   <span>Send</span>
@@ -565,7 +583,7 @@ export default function UnifiedInboxPage() {
           </>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-slate-50/50">
-            <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-4">
+            <div className="w-16 h-16 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center mb-4">
               <MessageSquare className="w-8 h-8" />
             </div>
             <h3 className="font-bold text-slate-900 text-base mb-1">No Active Conversations</h3>
@@ -579,17 +597,17 @@ export default function UnifiedInboxPage() {
       {/* 3. RIGHT SIDEBAR: Inbound Channel Simulator & Live Stock Quick Lookup */}
       <div className="w-full lg:w-96 bg-white border-l border-slate-200 flex flex-col shrink-0 overflow-y-auto">
         {/* Inbound Multi-Channel Message Simulator */}
-        <div className="p-4 border-b border-slate-200 bg-gradient-to-br from-slate-900 to-indigo-950 text-white">
+        <div className="p-4 border-b border-slate-200 bg-slate-900 text-white">
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-sm font-bold flex items-center space-x-1.5">
               <Play className="w-4 h-4 text-emerald-400" />
               <span>Live Inbound Simulator</span>
             </h3>
-            <span className="text-[10px] px-2 py-0.5 bg-white/10 rounded-full font-mono text-indigo-200">
+            <span className="text-[10px] px-2 py-0.5 bg-white/10 rounded-full font-mono text-slate-300">
               Test Agent
             </span>
           </div>
-          <p className="text-xs text-indigo-200 mb-3">
+          <p className="text-xs text-slate-300 mb-3">
             Simulate a customer sending a message via Facebook Messenger or TikTok in Burmese.
           </p>
 
@@ -677,7 +695,7 @@ export default function UnifiedInboxPage() {
             <button
               type="button"
               onClick={handleSimulateInbound}
-              className="w-full py-2.5 bg-gradient-to-r from-emerald-500 via-emerald-600 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-bold rounded-xl text-xs transition-all flex items-center justify-center space-x-1.5 shadow-md shadow-emerald-950/40"
+              className="w-full min-h-11 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-lg text-sm flex items-center justify-center gap-1.5"
             >
               <Sparkles className="w-4 h-4 text-amber-200" />
               <span>Send Simulated Customer Message</span>
