@@ -17,6 +17,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { FacebookIcon, TikTokIcon } from '@/components/icons';
+import { UsageMeter } from '@/components/usage-meter';
 
 export default function SettingsPage() {
   const { currentShop, updateCurrentShop } = useAuth();
@@ -81,6 +82,7 @@ export default function SettingsPage() {
           )}
         </div>
 
+        <UsageMeter used={0} demo />
         <form onSubmit={handleSaveSettings} className="space-y-6 text-xs">
           {/* 1. Connected Channels (Facebook & TikTok) */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">

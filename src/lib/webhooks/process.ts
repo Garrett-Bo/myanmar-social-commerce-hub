@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { createAdminClient } from '@/lib/supabase/server';
 import { rowToProduct, type ProductRow } from '@/lib/data/products';
 import type { PlatformType, Shop } from '@/types';
+import { logAiUsage } from '@/lib/admin';
 
 export const isRealMode = Boolean(
   process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -83,5 +84,6 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     last_message: ai.replyTextMm, last_message_at: new Date().toISOString(),
   }).eq('id', conv.id);
 
+  void logAiUsage(shop.id);
   return { reply: ai.replyTextMm, accessToken: channel.access_token, shopName: shop.name };
 }
