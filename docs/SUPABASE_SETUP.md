@@ -1,4 +1,4 @@
-# Supabase Setup — ShweShop AI (Phase 1)
+# Supabase Setup — ShweShop AI (Phase 1+2)
 
 For Bo. Code is ready; these are the clicks only you can do. Free tier is enough.
 **Never paste the service-role key into chat, GitHub, or any NEXT_PUBLIC_ variable.**
@@ -14,6 +14,7 @@ For Bo. Code is ready; these are the clicks only you can do. Free tier is enough
 In the Supabase dashboard: **SQL Editor → New query**, then run each file in order:
 1. `supabase/migrations/001_multi_tenant_schema.sql` (shops, channel_connections, products, orders + RLS)
 2. `supabase/migrations/002_shop_members.sql` (user ↔ shop membership)
+3. `supabase/migrations/003_membership_rls.sql` (Phase 2: membership-based RLS, replaces JWT shop_id claim policies)
 
 ## 3. Enable magic-link login
 1. **Authentication → Providers → Email**: enable Email provider.
@@ -43,7 +44,25 @@ SUPABASE_SERVICE_ROLE_KEY=<service_role key>
 4. Without signing in, opening `/` should redirect to `/login` once env vars are set.
    (With no env vars set, middleware is a no-op so the demo still runs.)
 
+## 6. First login + onboarding (Phase 2)
+1. Sign in at `/login` with the magic link.
+2. If you have no shop yet, go to `/onboarding`, enter shop name (KPay optional),
+   Create shop — this inserts your shop and your `owner` row in `shop_members`.
+3. The shop switcher now only lists shops you are a member of. Sign out is via
+   the auth context (`signOut`); localStorage only remembers your selected
+   member shop, it never grants access.
+
+## 7. Isolation test checklist (two users)
+- [ ] User A signs in, creates Shop A at `/onboarding`.
+- [ ] User B (different email) signs in, creates Shop B.
+- [ ] A sees only Shop A in the switcher; B sees only Shop B.
+- [ ] In Supabase SQL editor as A (or via app), A cannot select B's
+      products/orders/channel_connections; B cannot select A's.
+- [ ] `POST /api/chat` with A's session + Shop B's id returns 401;
+      with Shop A's id it succeeds. Without session or API key: 401.
+- [ ] Staff added by an owner can access that shop; staff cannot add members.
+
 ## What is NOT done yet
-Mock shop-switching and the JSON data layer are still in place. Phase 2 wires
-tenancy (shop_members) into the app; Phase 3 moves shops/products/orders/messages
-to Supabase queries. Until then, do not put real customer data in the demo.
+Phase 3 moves products/orders/messages data layer to Supabase queries (chat
+still reads mock shop/products server-side). Until then, do not put real
+customer data in the demo.
