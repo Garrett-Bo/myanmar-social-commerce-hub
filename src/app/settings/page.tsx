@@ -6,18 +6,16 @@ import { db } from '@/lib/db';
 import { ChannelConnection, Shop } from '@/types';
 import {
   Settings,
-  Smartphone,
   Send,
   CreditCard,
   CheckCircle2,
-  Key,
   Save,
   Link2,
-  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { FacebookIcon, TikTokIcon } from '@/components/icons';
 import { UsageMeter } from '@/components/usage-meter';
+import { DeliveryFees } from '@/components/delivery-fees';
 
 export default function SettingsPage() {
   const { currentShop, updateCurrentShop } = useAuth();
@@ -34,8 +32,6 @@ export default function SettingsPage() {
     loadChannels();
   }, [currentShop]);
 
-  // Gemini API key state
-  const [geminiKey, setGeminiKey] = useState('');
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,7 +59,7 @@ export default function SettingsPage() {
     <div className="flex-1 bg-slate-50 p-4 sm:p-6 lg:p-8 overflow-y-auto">
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Header */}
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between">
+        <div className="bg-white p-4 sm:p-6 rounded-xl border border-slate-200 flex items-center justify-between">
           <div>
             <h1 className="text-xl font-bold text-slate-900 flex items-center space-x-2">
               <Settings className="w-6 h-6 text-amber-600" />
@@ -83,9 +79,10 @@ export default function SettingsPage() {
         </div>
 
         <UsageMeter used={0} demo />
+        <DeliveryFees shopId={currentShop.id} />
         <form onSubmit={handleSaveSettings} className="space-y-6 text-xs">
           {/* 1. Connected Channels (Facebook & TikTok) */}
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+          <div className="bg-white p-4 sm:p-6 rounded-xl border border-slate-200 space-y-4">
             <h2 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
               <Link2 className="w-4 h-4 text-amber-600" />
               <span className="burmese-heading">ချိတ်ဆက်ထားသော ချန်နယ်များ (Connected Channels)</span>
@@ -156,9 +153,9 @@ export default function SettingsPage() {
           </div>
 
           {/* 2. Myanmar Payments & Bank Account Details */}
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+          <div className="bg-white p-4 sm:p-6 rounded-xl border border-slate-200 space-y-4">
             <h2 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
-              <CreditCard className="w-4 h-4 text-indigo-600" />
+              <CreditCard className="w-4 h-4 text-amber-600" />
               <span>Myanmar Payment Details (KPay / WavePay)</span>
             </h2>
             <p className="text-slate-500 text-[11px]">
@@ -167,14 +164,14 @@ export default function SettingsPage() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
               <div className="space-y-3">
-                <h4 className="font-bold text-blue-700">KBZPay (KPay) Details</h4>
+                <h4 className="font-bold text-slate-800">KBZPay (KPay) Details</h4>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">KPay Phone Number</label>
                   <input
                     type="text"
                     value={shop.kpayNumber || ''}
                     onChange={(e) => setShop({ ...shop, kpayNumber: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -183,20 +180,20 @@ export default function SettingsPage() {
                     type="text"
                     value={shop.kpayName || ''}
                     onChange={(e) => setShop({ ...shop, kpayName: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
                   />
                 </div>
               </div>
 
               <div className="space-y-3">
-                <h4 className="font-bold text-yellow-700">WavePay Details</h4>
+                <h4 className="font-bold text-slate-800">WavePay Details</h4>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">WavePay Phone Number</label>
                   <input
                     type="text"
                     value={shop.waveNumber || ''}
                     onChange={(e) => setShop({ ...shop, waveNumber: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -205,7 +202,7 @@ export default function SettingsPage() {
                     type="text"
                     value={shop.waveName || ''}
                     onChange={(e) => setShop({ ...shop, waveName: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
                   />
                 </div>
               </div>
@@ -213,9 +210,9 @@ export default function SettingsPage() {
           </div>
 
           {/* 3. Telegram Instant Order Alerts */}
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+          <div className="bg-white p-4 sm:p-6 rounded-xl border border-slate-200 space-y-4">
             <h2 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
-              <Send className="w-4 h-4 text-sky-500" />
+              <Send className="w-4 h-4 text-amber-600" />
               <span>Free Telegram Bot Order Alerts</span>
             </h2>
             <p className="text-slate-500 text-[11px]">
@@ -230,7 +227,7 @@ export default function SettingsPage() {
                   value={shop.telegramBotToken || ''}
                   onChange={(e) => setShop({ ...shop, telegramBotToken: e.target.value })}
                   placeholder="e.g. 789123456:AAFd9s8a7df98asd7f"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-[11px]"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none font-mono text-[11px]"
                 />
               </div>
               <div>
@@ -240,38 +237,32 @@ export default function SettingsPage() {
                   value={shop.telegramChatId || ''}
                   onChange={(e) => setShop({ ...shop, telegramChatId: e.target.value })}
                   placeholder="e.g. @aungthukha_orders_bot or -100123456"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-[11px]"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none font-mono text-[11px]"
                 />
               </div>
             </div>
           </div>
 
-          {/* 4. Google Gemini Flash AI Configuration */}
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-            <h2 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
-              <Sparkles className="w-4 h-4 text-amber-500" />
-              <span>Google Gemini 2.5 / 3.0 Flash AI Engine</span>
+          {/* 4. AI provider (server env, never keys in the browser) */}
+          <div className="bg-white p-4 sm:p-4 sm:p-6 rounded-xl border border-slate-200 space-y-3">
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-600" />
+              <span>AI replies</span>
             </h2>
-            <p className="text-slate-500 text-[11px]">
-              Optional: Enter your Google Gemini API key to enable direct cloud LLM generation for nuanced Burmese conversations.
+            <p className="text-slate-600 text-sm leading-relaxed">
+              Common questions (greetings, prices, delivery fees) are answered by
+              zero-cost templates first. Other messages use the AI provider set on
+              the server with <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">AI_PROVIDER</code>
+              {' '}(qwen, gemini or openai) — API keys stay on the server and are
+              never entered here. Every AI reply is metered, and each shop has a
+              daily AI cap so usage is never unlimited. See docs/AI_PROVIDERS.md.
             </p>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Gemini API Key</label>
-              <input
-                type="password"
-                value={geminiKey}
-                onChange={(e) => setGeminiKey(e.target.value)}
-                placeholder="AIzaSy..."
-                className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-[11px]"
-              />
-            </div>
           </div>
 
           <div className="flex justify-end">
             <button
               type="submit"
-              className="px-6 py-2.5 bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white rounded-xl font-bold flex items-center space-x-2 shadow-md shadow-amber-200/50 transition-all"
+              className="min-h-11 px-5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-semibold flex items-center gap-2"
             >
               <Save className="w-4 h-4" />
               <span className="burmese-heading">ဆက်တင်များ သိမ်းဆည်းမည် (Save Settings)</span>
