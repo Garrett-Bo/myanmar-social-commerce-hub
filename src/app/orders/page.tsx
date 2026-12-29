@@ -3,6 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/context/auth-context';
 import { listOrders, updateOrderStatus as updateOrderStatusData } from '@/lib/data/orders';
+import { SlipPanel } from '@/components/slip-panel';
+import Link from 'next/link';
 
 import { Order, OrderStatus } from '@/types';
 import { toBurmeseNumerals } from '@/lib/burmese-converter';
@@ -13,7 +15,6 @@ import {
   Truck,
   CreditCard,
   Eye,
-  AlertTriangle,
   Phone,
   MapPin,
   Filter,
@@ -87,7 +88,10 @@ export default function OrdersPage() {
             </p>
           </div>
 
-          <div className="flex items-center space-x-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <Link href="/orders/rider-list" className="inline-flex items-center gap-1.5 min-h-11 px-4 rounded-lg border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+              <Truck className="w-4 h-4" /> Rider list
+            </Link>
             <div className="bg-amber-50/80 border border-amber-200 px-3.5 py-2 rounded-xl text-center shadow-2xs">
               <span className="text-slate-500 block text-[10px] font-medium">Total Revenue (စုစုပေါင်း)</span>
               <span className="font-extrabold text-amber-900 text-sm">
@@ -112,7 +116,7 @@ export default function OrdersPage() {
           <Filter className="w-4 h-4 ml-2 text-slate-400 shrink-0" />
           <button
             onClick={() => setStatusFilter('all')}
-            className={`px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap ${
+            className={`min-h-11 px-3 rounded-lg transition-colors whitespace-nowrap ${
               statusFilter === 'all' ? 'bg-slate-900 text-white font-semibold' : 'hover:bg-slate-100'
             }`}
           >
@@ -120,7 +124,7 @@ export default function OrdersPage() {
           </button>
           <button
             onClick={() => setStatusFilter('pending_approval')}
-            className={`px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap ${
+            className={`min-h-11 px-3 rounded-lg transition-colors whitespace-nowrap ${
               statusFilter === 'pending_approval' ? 'bg-amber-600 text-white font-semibold' : 'hover:bg-slate-100 text-amber-800'
             }`}
           >
@@ -128,16 +132,16 @@ export default function OrdersPage() {
           </button>
           <button
             onClick={() => setStatusFilter('confirmed')}
-            className={`px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap ${
-              statusFilter === 'confirmed' ? 'bg-emerald-600 text-white font-semibold' : 'hover:bg-slate-100 text-emerald-800'
+            className={`min-h-11 px-3 rounded-lg transition-colors whitespace-nowrap ${
+              statusFilter === 'confirmed' ? 'bg-slate-900 text-white font-semibold' : 'hover:bg-slate-100 text-slate-700'
             }`}
           >
             Confirmed (Ready to Pack)
           </button>
           <button
             onClick={() => setStatusFilter('shipped')}
-            className={`px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap ${
-              statusFilter === 'shipped' ? 'bg-indigo-600 text-white font-semibold' : 'hover:bg-slate-100 text-indigo-800'
+            className={`min-h-11 px-3 rounded-lg transition-colors whitespace-nowrap ${
+              statusFilter === 'shipped' ? 'bg-slate-900 text-white font-semibold' : 'hover:bg-slate-100 text-slate-700'
             }`}
           >
             Shipped (Delivered to Gate/Deli)
@@ -218,13 +222,17 @@ export default function OrdersPage() {
                           <CreditCard className="w-3 h-3 mr-1" />
                           {ord.paymentMethod.toUpperCase()}
                         </span>
-                        {ord.paymentSlipUrl && (
+                        <span className="block mt-1 text-[11px] font-semibold text-slate-600">
+                          {(ord.paymentType ?? (ord.paymentMethod === 'cod' ? 'cod' : 'prepaid')) === 'cod'
+                            ? 'COD — collect on delivery' : 'Prepaid'}
+                        </span>
+                        {(ord.status === 'pending_approval' || ord.status === 'pending_slip' || ord.paymentSlipUrl) && (
                           <button
                             onClick={() => setSelectedSlipOrder(ord)}
-                            className="mt-1 text-[11px] text-amber-700 hover:text-amber-900 font-bold flex items-center transition-colors"
+                            className="mt-1 min-h-11 text-xs text-amber-700 hover:text-amber-900 font-bold flex items-center transition-colors"
                           >
-                            <Eye className="w-3 h-3 mr-0.5" />
-                            View Slip
+                            <Eye className="w-3.5 h-3.5 mr-1" />
+                            {ord.paymentSlipUrl ? 'View / check slip' : 'Check slip'}
                           </button>
                         )}
                       </td>
@@ -267,7 +275,7 @@ export default function OrdersPage() {
                           {ord.status === 'pending_approval' && (
                             <button
                               onClick={() => updateOrderStatus(ord.id, 'confirmed')}
-                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-[11px] shadow-xs transition-colors"
+                              className="min-h-11 px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-semibold text-xs transition-colors"
                             >
                               Approve Slip
                             </button>
@@ -275,7 +283,7 @@ export default function OrdersPage() {
                           {ord.status === 'confirmed' && (
                             <button
                               onClick={() => updateOrderStatus(ord.id, 'shipped')}
-                              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold text-[11px] transition-colors"
+                              className="min-h-11 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold text-xs transition-colors"
                             >
                               Mark Shipped
                             </button>
@@ -291,78 +299,38 @@ export default function OrdersPage() {
         </div>
       </div>
 
-      {/* Slip Preview Modal */}
+      {/* Slip check: upload, AI/manual extraction, match, seller confirm */}
       {selectedSlipOrder && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 border border-slate-200">
-            <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div className="flex items-center space-x-2">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-slate-200">
+            <div className="p-4 border-b border-slate-200 flex items-center justify-between sticky top-0 bg-white">
+              <div className="flex items-center gap-2">
                 <Receipt className="w-4 h-4 text-amber-600" />
                 <div>
-                  <h3 className="font-bold text-slate-900 text-sm burmese-heading">
-                    KPay / WavePay ငွေလွှဲစလစ် စစ်ဆေးခြင်း
-                  </h3>
+                  <h3 className="font-bold text-slate-900 text-sm burmese-heading">KPay / WavePay slip check</h3>
                   <p className="text-[11px] text-slate-500 font-mono">Order #{selectedSlipOrder.id}</p>
                 </div>
               </div>
-              <button
-                onClick={() => setSelectedSlipOrder(null)}
-                className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-colors"
-              >
+              <button onClick={() => setSelectedSlipOrder(null)} aria-label="Close"
+                className="w-11 h-11 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center">
                 <X className="w-4 h-4" />
               </button>
             </div>
-
-            <div className="p-4 bg-slate-950 flex flex-col items-center justify-center min-h-64 relative">
-              <img
-                src={selectedSlipOrder.paymentSlipUrl}
-                alt="Payment Slip"
-                className="max-h-80 object-contain rounded-lg border border-slate-800 shadow-md"
-              />
-              <div className="absolute top-6 right-6 badge-jade px-2 py-0.5 rounded text-[10px] font-bold shadow-xs">
-                KBZPay Live Slip
-              </div>
-            </div>
-
-            <div className="p-4 bg-amber-50/50 border-t border-amber-200/60 text-xs space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600 font-medium">Customer:</span>
-                <span className="font-bold text-slate-900 burmese-text">{selectedSlipOrder.customerName} ({selectedSlipOrder.customerPhone})</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600 font-medium">Destination:</span>
-                <span className="font-bold text-slate-900 burmese-text">{selectedSlipOrder.township}</span>
-              </div>
-              <div className="flex items-center justify-between border-t border-dashed border-amber-300 pt-1.5">
-                <span className="text-amber-900 font-semibold">Total Transfer Amount:</span>
-                <div className="text-right">
-                  <span className="font-extrabold text-amber-900 text-sm font-mono block">
-                    {selectedSlipOrder.totalMmk.toLocaleString()} MMK
-                  </span>
-                  <span className="text-[10px] text-amber-700 burmese-text">
-                    ({toBurmeseNumerals(selectedSlipOrder.totalMmk.toLocaleString())} ကျပ်)
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-4 border-t border-slate-200 flex items-center justify-end space-x-2 bg-white">
-              <button
-                onClick={() => setSelectedSlipOrder(null)}
-                className="px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-50 transition-colors"
-              >
-                Close
-              </button>
-              <button
-                onClick={() => {
-                  updateOrderStatus(selectedSlipOrder.id, 'confirmed');
-                  setSelectedSlipOrder(null);
-                }}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors flex items-center space-x-1.5 shadow-sm shadow-emerald-200"
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>Verify & Approve Order</span>
-              </button>
+            <div className="p-4 space-y-3">
+              <dl className="text-sm space-y-1.5">
+                <div className="flex justify-between gap-3"><dt className="text-slate-500">Customer</dt>
+                  <dd className="font-medium text-slate-900 text-right burmese-text">{selectedSlipOrder.customerName} ({selectedSlipOrder.customerPhone})</dd></div>
+                <div className="flex justify-between gap-3"><dt className="text-slate-500">Township</dt>
+                  <dd className="font-medium text-slate-900 burmese-text">{selectedSlipOrder.township}</dd></div>
+                <div className="flex justify-between gap-3"><dt className="text-slate-500">Delivery fee</dt>
+                  <dd className="font-medium text-slate-900">{selectedSlipOrder.deliveryFeeMmk.toLocaleString()} MMK</dd></div>
+                <div className="flex justify-between gap-3 border-t border-dashed border-slate-200 pt-1.5">
+                  <dt className="font-semibold text-slate-700">Order total</dt>
+                  <dd className="font-bold text-slate-900">{selectedSlipOrder.totalMmk.toLocaleString()} MMK
+                    <span className="block text-[11px] font-normal text-slate-500 burmese-text">({toBurmeseNumerals(selectedSlipOrder.totalMmk.toLocaleString())} ကျပ်)</span></dd></div>
+              </dl>
+              <SlipPanel shopId={currentShop.id} order={selectedSlipOrder}
+                onConfirm={async (o) => { await updateOrderStatus(o.id, 'confirmed'); setSelectedSlipOrder(null); }} />
             </div>
           </div>
         </div>
