@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/context/auth-context';
-import { db } from '@/lib/db';
+import { listOrders, updateOrderStatus as updateOrderStatusData } from '@/lib/data/orders';
 
 import { Order, OrderStatus } from '@/types';
 import { toBurmeseNumerals } from '@/lib/burmese-converter';
@@ -24,15 +24,21 @@ import {
 
 
 export default function OrdersPage() {
-  const { currentShop } = useAuth();
+  const { currentShop, isDemo } = useAuth();
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const [selectedSlipOrder, setSelectedSlipOrder] = useState<Order | null>(null);
 
   useEffect(() => {
     async function loadOrders() {
-      const ords = await db.getOrders(currentShop.id);
-      setOrders(ords);
+      setIsLoading(true); setLoadError(null);
+      try {
+        setOrders(await listOrders(currentShop.id));
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : 'Failed to load orders');
+      } finally { setIsLoading(false); }
     }
     loadOrders();
   }, [currentShop.id]);
@@ -43,7 +49,12 @@ export default function OrdersPage() {
   });
 
   const updateOrderStatus = async (orderId: string, newStatus: OrderStatus) => {
-    await db.updateOrderStatus(currentShop.id, orderId, newStatus);
+    try {
+      await updateOrderStatusData(currentShop.id, orderId, newStatus);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to update order');
+      return;
+    }
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status: newStatus } : o))
     );
@@ -60,6 +71,10 @@ export default function OrdersPage() {
   return (
     <div className="flex-1 bg-slate-50 p-4 sm:p-6 lg:p-8 overflow-y-auto">
       <div className="max-w-7xl mx-auto space-y-6">
+        {isDemo && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">Demo mode — sample orders. Configure Supabase to use real orders.</p>}
+        {isLoading && <p className="text-xs text-slate-500">Loading orders…</p>}
+        {loadError && <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">{loadError}</p>}
+        {!isLoading && !loadError && orders.length === 0 && <p className="text-xs text-slate-500">No orders yet.</p>}
         {/* Header & Metrics */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs">
           <div>
