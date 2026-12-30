@@ -330,7 +330,7 @@ export function TeamInvites() {
                   <p className="font-semibold">All {team?.seatLimit} paid seats are in use.</p>
                   <p className="mt-1">
                     Pending invitations reserve a seat. Add a seat for{" "}
-                    {fmtMmk(PRICING.extraSeatMonthly)}/month to invite more staff.
+                    {fmtMmk(PRICING.staffSeatMonthly)}/month to invite more staff.
                   </p>
                   <Link
                     href="/billing"
