@@ -48,4 +48,10 @@ export async function sendManualReply(conv: Conversation, text: string): Promise
   await supabase.from('conversations')
     .update({ last_message: text, last_message_at: new Date().toISOString(), unread_count: 0 })
     .eq('id', conv.id);
+  const res = await fetch('/api/channels/send', { method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ shopId: conv.shopId, platform: conv.platform,
+      customerPlatformId: conv.customerPlatformId, text }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) throw new Error(data.reason || data.error || 'Saved in inbox, but channel send failed');
 }

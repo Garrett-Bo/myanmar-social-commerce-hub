@@ -16,6 +16,9 @@ import {
 import { FacebookIcon, TikTokIcon } from '@/components/icons';
 import { UsageMeter } from '@/components/usage-meter';
 import { DeliveryFees } from '@/components/delivery-fees';
+import ChannelConnections from '@/components/channel-connections';
+import { TeamInvites } from '@/components/team-invites';
+import Link from 'next/link';
 
 export default function SettingsPage() {
   const { currentShop, updateCurrentShop } = useAuth();
@@ -79,6 +82,12 @@ export default function SettingsPage() {
         </div>
 
         <UsageMeter used={0} demo />
+        <div className="flex flex-wrap gap-2 text-xs font-semibold">
+          <Link href="/billing" className="min-h-11 inline-flex items-center rounded-lg bg-slate-900 px-4 text-white">Billing</Link>
+          <Link href="/analytics" className="min-h-11 inline-flex items-center rounded-lg border border-slate-300 bg-white px-4 text-slate-800">Analytics</Link>
+        </div>
+        <ChannelConnections shopId={currentShop.id} />
+        <TeamInvites />
         <DeliveryFees shopId={currentShop.id} />
         <form onSubmit={handleSaveSettings} className="space-y-6 text-xs">
           {/* 1. Connected Channels (Facebook & TikTok) */}

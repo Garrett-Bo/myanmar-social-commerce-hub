@@ -98,10 +98,8 @@ mock JSON store. Until then, do not put real customer data in the demo.
       With no AI key configured it must say so and manual entry must work;
       amount matching the order total shows green, a different amount red.
       Confirm runs the existing confirm flow (stock decrements once).
-- [ ] Slip image storage is **not** wired yet: only metadata is saved.
-      TODO when ready: create a private Storage bucket `payment-slips`
-      (member-only policies, path `<shop_id>/<order_id>/<uuid>.jpg`) and
-      fill `payment_slips.storage_path`.
+- [ ] Slip screenshots are **not stored by design** (Bo, 2026-12-29):
+      only extracted slip data is kept; the account transaction is proof.
 - [ ] Settings → Delivery fees: add default township fees, edit one fee,
       toggle COD off for a township, refresh — values persist.
 - [ ] Orders → Rider list: confirmed orders listed, COD collect total
@@ -120,3 +118,18 @@ mock JSON store. Until then, do not put real customer data in the demo.
       bugs; add one only with an update strategy). Set
       `NEXT_PUBLIC_ADMIN_EMAILS` (same emails as `ADMIN_EMAILS`) so the
       Admin item appears in mobile bottom nav for admins.
+
+## Migration 008 checklist — channels, billing, invitations, analytics
+
+- [ ] Run `008_channels_billing_invites.sql` after 001-007 (re-runnable).
+- [ ] Settings -> Channels: connect TikTok or Viber (included), try adding
+      Messenger before paying for the extra connection — limit error shows.
+      Tokens are masked in UI and never returned by the API.
+- [ ] Inbox manual reply on Messenger/Telegram reaches the customer;
+      TikTok/Viber show their documented send limits (Viber notification-only).
+- [ ] Billing: submit KPay/WavePay slip data only (no screenshot stored),
+      admin approves in /admin, plan/top-up activates; duplicate txn rejected.
+- [ ] Team: invite staff, seat limit blocks beyond paid seats, accept link
+      works only for the invited email, owner can remove staff.
+- [ ] Analytics + /admin/analytics show real aggregates; demo labelled.
+- [ ] Overdue: after grace, subscription ai_paused stops AI replies.

@@ -2,7 +2,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { MessageSquare, ShoppingBag, Package, Settings, ShieldCheck } from 'lucide-react';
+import { MessageSquare, ShoppingBag, Package, Settings, ShieldCheck, BarChart3 } from 'lucide-react';
 import { useAuth } from '@/context/auth-context';
 
 /** Mobile bottom navigation (PWA). Admin shows only when the signed-in email
@@ -19,6 +19,7 @@ export function BottomNav() {
     { href: '/', label: 'Inbox', icon: MessageSquare },
     { href: '/orders', label: 'Orders', icon: ShoppingBag },
     { href: '/catalog', label: 'Products', icon: Package },
+    { href: '/analytics', label: 'Stats', icon: BarChart3 },
     { href: '/settings', label: 'Settings', icon: Settings },
     ...(isAdmin ? [{ href: '/admin', label: 'Admin', icon: ShieldCheck }] : []),
   ];
