@@ -183,7 +183,7 @@ create table if not exists public.billing_requests (
   id uuid primary key default gen_random_uuid(),
   shop_id uuid not null references public.shops (id) on delete cascade,
   kind text not null
-    check (kind in ('subscription', 'topup', 'connection', 'seat')),
+    check (kind in ('monthly','annual','ai_topup','extra_connection','extra_seat')),
   amount_mmk integer not null check (amount_mmk > 0),
   method text not null check (method in ('kpay', 'wavepay')),
   txn_id text,
@@ -192,7 +192,7 @@ create table if not exists public.billing_requests (
   slip_data jsonb not null default '{}'::jsonb,
   status text not null default 'pending'
     check (status in ('pending', 'approved', 'rejected')),
-  reviewed_by uuid references auth.users (id) on delete set null,
+  reviewed_by text,
   reviewed_at timestamptz,
   reject_reason text,
   created_at timestamptz not null default now()
