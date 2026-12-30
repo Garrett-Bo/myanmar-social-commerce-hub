@@ -87,7 +87,7 @@ async function txnAlreadyClaimed(txnId: string): Promise<boolean> {
   const { data: existingSlip, error: slipError } = await admin
     .from("payment_slips")
     .select("id")
-    .ilike("txn_id", pattern)
+    .ilike("transaction_id", pattern)
     .limit(1)
     .maybeSingle();
   if (!slipError && existingSlip) return true;
@@ -165,7 +165,7 @@ export async function POST(request: NextRequest) {
     .insert({
       shop_id: shopId,
       kind,
-      amount,
+      amount_mmk: amount,
       method,
       txn_id: txnId,
       sender_name: senderName,
