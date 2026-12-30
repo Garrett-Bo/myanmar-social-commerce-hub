@@ -1,0 +1,239 @@
+import 'server-only';
+
+import { createAdminClient } from '@/lib/supabase/server';
+
+/**
+ * Outbound channel sending (server-only).
+ *
+ * The channel access token is fetched with the service-role client and used
+ * only inside this module. It is never returned, logged, or put in an error
+ * message. Callers get a plain { ok } result they can show to staff.
+ *
+ * Platform reality:
+ * - facebook (Messenger): Graph API send works with a Page access token,
+ *   inside Meta's 24-hour messaging window (or with an approved tag).
+ * - telegram: Bot API sendMessage works with a BotFather token, but only to
+ *   users who have started the bot (chat_id = customer_platform_id).
+ * - tiktok: there is no plain-token send. TikTok Shop / Business messaging
+ *   requires an approved partner app and shop authorisation (OAuth), which
+ *   we do not have yet, so we return a documented-limit result instead of
+ *   pretending. Inbound webhook handling can still record conversations.
+ * - viber: sending requires a registered Viber Bot / Public Account with a
+ *   bot token and the user must have subscribed to the bot first. Until the
+ *   bot registration + subscribe flow is wired, we return a documented-limit
+ *   result rather than calling the API with an unverified setup.
+ */
+
+export type ChannelPlatform = 'facebook' | 'tiktok' | 'telegram' | 'viber';
+
+export type SendOutboundResult =
+  | { ok: true; platform: ChannelPlatform; providerMessageId?: string }
+  | {
+      ok: false;
+      platform: ChannelPlatform;
+      /** Machine-readable reason for UI / retry logic. */
+      reason:
+        | 'no_active_channel'
+        | 'missing_token'
+        | 'demo_mode'
+        | 'unsupported_platform'
+        | 'provider_error'
+        | 'network_error';
+      /** Human-readable detail, safe to show to staff. Never contains a token. */
+      detail: string;
+    };
+
+export interface SendOutboundInput {
+  shopId: string;
+  platform: ChannelPlatform;
+  /** Platform-side customer id (PSID for Messenger, chat_id for Telegram). */
+  customerId: string;
+  text: string;
+}
+
+const GRAPH_VERSION = 'v21.0';
+
+const DOCUMENTED_LIMITS: Partial<Record<ChannelPlatform, string>> = {
+  tiktok:
+    'TikTok outbound messaging needs an approved TikTok partner app and shop OAuth authorisation; a pasted token cannot send. Reply in TikTok Seller Center for now.',
+  viber:
+    'Viber outbound messaging needs a registered Viber Bot/Public Account and the customer must subscribe to the bot first. That registration flow is not wired yet; reply in the Viber app for now.',
+};
+
+interface ChannelRow {
+  id: string;
+  access_token: string | null;
+  page_id: string | null;
+}
+
+async function markChannel(
+  admin: Awaited<ReturnType<typeof createAdminClient>>,
+  channelId: string,
+  patch: { last_message_at?: string; last_error?: string | null; status?: string },
+): Promise<void> {
+  if (!admin) return;
+  // Best-effort bookkeeping: a failed status update must not fail the send.
+  await admin.from('channel_connections').update(patch).eq('id', channelId);
+}
+
+async function sendMessenger(
+  token: string,
+  customerId: string,
+  text: string,
+): Promise<{ providerMessageId?: string }> {
+  const res = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/me/messages?access_token=${encodeURIComponent(token)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: { id: customerId },
+        messaging_type: 'RESPONSE',
+        message: { text },
+      }),
+    },
+  );
+
+  const body = (await res.json().catch(() => null)) as
+    | { message_id?: string; error?: { message?: string; code?: number } }
+    | null;
+
+  if (!res.ok || body?.error) {
+    // Graph error messages do not contain the token; still, only pass the
+    // message + code through, never the request URL.
+    throw new Error(
+      `Messenger send failed (${res.status})${body?.error?.code ? ` code ${body.error.code}` : ''}: ${body?.error?.message ?? 'unknown error'}`,
+    );
+  }
+  return { providerMessageId: body?.message_id };
+}
+
+async function sendTelegram(
+  token: string,
+  customerId: string,
+  text: string,
+): Promise<{ providerMessageId?: string }> {
+  const res = await fetch(
+    `https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: customerId, text }),
+    },
+  );
+
+  const body = (await res.json().catch(() => null)) as
+    | {
+        ok?: boolean;
+        result?: { message_id?: number };
+        description?: string;
+        error_code?: number;
+      }
+    | null;
+
+  if (!res.ok || !body?.ok) {
+    throw new Error(
+      `Telegram send failed (${body?.error_code ?? res.status}): ${body?.description ?? 'unknown error'}`,
+    );
+  }
+  return {
+    providerMessageId:
+      body.result?.message_id != null ? String(body.result.message_id) : undefined,
+  };
+}
+
+/**
+ * Send a text message to a customer on the shop's active channel.
+ * Never throws for expected failures; check `result.ok`.
+ */
+export async function sendOutbound(
+  input: SendOutboundInput,
+): Promise<SendOutboundResult> {
+  const { shopId, platform, customerId, text } = input;
+
+  const limit = DOCUMENTED_LIMITS[platform];
+  if (limit) {
+    return { ok: false, platform, reason: 'unsupported_platform', detail: limit };
+  }
+
+  let admin: Awaited<ReturnType<typeof createAdminClient>>;
+  try {
+    admin = await createAdminClient();
+  } catch {
+    admin = null as Awaited<ReturnType<typeof createAdminClient>>;
+  }
+  if (!admin) {
+    return {
+      ok: false,
+      platform,
+      reason: 'demo_mode',
+      detail: 'Demo mode: no service-role client configured, message not sent.',
+    };
+  }
+
+  const { data, error } = await admin
+    .from('channel_connections')
+    .select('id, access_token, page_id')
+    .eq('shop_id', shopId)
+    .eq('platform', platform)
+    .eq('is_active', true)
+    .limit(1);
+
+  if (error) {
+    return {
+      ok: false,
+      platform,
+      reason: 'provider_error',
+      detail: `Could not load the ${platform} connection: ${error.message}`,
+    };
+  }
+
+  const channel = (data?.[0] ?? null) as ChannelRow | null;
+  if (!channel) {
+    return {
+      ok: false,
+      platform,
+      reason: 'no_active_channel',
+      detail: `No active ${platform} connection for this shop. Connect it in Settings → Channels.`,
+    };
+  }
+  if (!channel.access_token) {
+    return {
+      ok: false,
+      platform,
+      reason: 'missing_token',
+      detail: `The ${platform} connection has no token stored. Reconnect it in Settings → Channels.`,
+    };
+  }
+
+  try {
+    const sent =
+      platform === 'facebook'
+        ? await sendMessenger(channel.access_token, customerId, text)
+        : await sendTelegram(channel.access_token, customerId, text);
+
+    await markChannel(admin, channel.id, {
+      last_message_at: new Date().toISOString(),
+      last_error: null,
+      status: 'active',
+    });
+
+    return { ok: true, platform, providerMessageId: sent.providerMessageId };
+  } catch (err) {
+    const detail =
+      err instanceof Error ? err.message : 'Unknown error while sending.';
+    const isNetwork = err instanceof TypeError; // fetch() network failure
+
+    await markChannel(admin, channel.id, {
+      last_error: detail.slice(0, 500),
+      status: 'error',
+    });
+
+    return {
+      ok: false,
+      platform,
+      reason: isNetwork ? 'network_error' : 'provider_error',
+      detail,
+    };
+  }
+}
