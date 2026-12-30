@@ -79,7 +79,7 @@ async function seatUsage(shopId: string) {
   const nowIso = new Date().toISOString();
   const [{ data: subscription }, members, pending] = await Promise.all([
     admin
-      .from("subscriptions")
+      .from("shop_subscriptions")
       .select("paid_seats, status, current_period_end, ai_paused, grace_ends_at")
       .eq("shop_id", shopId)
       .order("created_at", { ascending: false })
