@@ -44,18 +44,18 @@ interface Subscription {
 interface BillingRequest {
   id: string;
   kind: BillingKind;
-  amount: number;
+  amount_mmk: number;
   method: string;
   txn_id: string;
   status: "pending" | "approved" | "rejected";
-  review_reason?: string | null;
+  reject_reason?: string | null;
   created_at: string;
 }
 
 const KIND_LABELS: Record<BillingKind, string> = {
   monthly: "Monthly plan",
   annual: "Annual plan",
-  ai_topup: `AI top-up (${PRICING.aiTopupReplies} replies)`,
+  ai_topup: `AI top-up (${PRICING.topupReplies} replies)`,
   extra_connection: "Extra channel connection",
   extra_seat: "Extra staff seat",
 };
@@ -63,9 +63,9 @@ const KIND_LABELS: Record<BillingKind, string> = {
 const KIND_AMOUNTS: Record<BillingKind, number> = {
   monthly: PRICING.baseMonthly,
   annual: PRICING.baseAnnual,
-  ai_topup: PRICING.aiTopupPrice,
+  ai_topup: PRICING.topupPrice,
   extra_connection: PRICING.extraConnectionMonthly,
-  extra_seat: PRICING.extraSeatMonthly,
+  extra_seat: PRICING.staffSeatMonthly,
 };
 
 const METHODS = [
@@ -140,9 +140,9 @@ export default function BillingPage() {
       const supabase = createClient();
       const [sub, connections, members, topups, requestsRes] = await Promise.all([
         supabase
-          .from("subscriptions")
+          .from("shop_subscriptions")
           .select(
-            "plan, status, current_period_end, paid_connections, paid_seats, ai_paused, grace_ends_at",
+            "cycle, status, current_period_end, paid_connections, paid_seats, ai_paused, grace_ends_at",
           )
           .eq("shop_id", shopId)
           .order("created_at", { ascending: false })
@@ -157,7 +157,7 @@ export default function BillingPage() {
           .from("shop_members")
           .select("id", { count: "exact", head: true })
           .eq("shop_id", shopId),
-        supabase.from("ai_topups").select("remaining").eq("shop_id", shopId),
+        supabase.from("ai_topups").select("replies").eq("shop_id", shopId),
         fetch(`/api/billing/requests?shopId=${encodeURIComponent(shopId)}`),
       ]);
 
@@ -167,8 +167,8 @@ export default function BillingPage() {
       setSeatsUsed(members.count ?? 0);
       setTopupRemaining(
         (topups.data ?? []).reduce(
-          (sum: number, row: { remaining?: number | null }) =>
-            sum + Math.max(0, row.remaining ?? 0),
+          (sum: number, row: { replies?: number | null }) =>
+            sum + Math.max(0, row.replies ?? 0),
           0,
         ),
       );
@@ -371,13 +371,13 @@ export default function BillingPage() {
               kind: "extra_seat" as BillingKind,
               icon: Users,
               title: "Extra staff seat",
-              detail: `Invite one more person · ${fmtMmk(PRICING.extraSeatMonthly)}/month`,
+              detail: `Invite one more person · ${fmtMmk(PRICING.staffSeatMonthly)}/month`,
             },
             {
               kind: "ai_topup" as BillingKind,
               icon: Sparkles,
               title: "AI top-up",
-              detail: `${PRICING.aiTopupReplies} more AI replies · ${fmtMmk(PRICING.aiTopupPrice)} once`,
+              detail: `${PRICING.topupReplies} more AI replies · ${fmtMmk(PRICING.topupPrice)} once`,
             },
           ]
         ).map(({ kind: upgradeKind, icon: Icon, title, detail }) => (
@@ -528,13 +528,13 @@ export default function BillingPage() {
               <li key={r.id} className="flex items-start justify-between gap-3 py-3">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold">
-                    {KIND_LABELS[r.kind] ?? r.kind} · {fmtMmk(r.amount)}
+                    {KIND_LABELS[r.kind] ?? r.kind} · {fmtMmk(r.amount_mmk)}
                   </p>
                   <p className="mt-0.5 truncate text-xs text-slate-500">
                     {r.method.toUpperCase()} · Txn {r.txn_id} · {formatDate(r.created_at)}
                   </p>
-                  {r.status === "rejected" && r.review_reason && (
-                    <p className="mt-1 text-xs text-red-700">{r.review_reason}</p>
+                  {r.status === "rejected" && r.reject_reason && (
+                    <p className="mt-1 text-xs text-red-700">{r.reject_reason}</p>
                   )}
                 </div>
                 <span
