@@ -156,11 +156,11 @@ export async function sendOutbound(
     return { ok: false, platform, reason: 'unsupported_platform', detail: limit };
   }
 
-  let admin: Awaited<ReturnType<typeof createAdminClient>>;
+  let admin: Awaited<ReturnType<typeof createAdminClient>> | null = null;
   try {
     admin = await createAdminClient();
   } catch {
-    admin = null as Awaited<ReturnType<typeof createAdminClient>>;
+    admin = null;
   }
   if (!admin) {
     return {

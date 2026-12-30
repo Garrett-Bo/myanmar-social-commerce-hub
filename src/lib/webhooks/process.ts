@@ -88,7 +88,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
   const { data: historyRows } = await supabase.from('messages').select('*')
     .eq('conversation_id', conv.id).order('created_at', { ascending: false }).limit(10);
   const history = (historyRows ?? []).reverse().map((r: any) => ({
-    role: r.sender_type === 'customer' ? 'user' as const : 'assistant' as const,
+    role: r.sender_type === 'customer' ? 'user' as const : 'model' as const,
     content: r.normalized_content ?? r.raw_content,
   }));
 

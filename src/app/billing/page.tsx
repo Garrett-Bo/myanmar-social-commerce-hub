@@ -190,10 +190,18 @@ export default function BillingPage() {
   const connectionLimit = paidConnections(subscription);
   const seatLimit = paidSeats(subscription);
   const monthlyTotal = useMemo(
-    () => calculateMonthly({ connections: connectionLimit, seats: seatLimit }),
+    () =>
+      calculateMonthly({
+        connections: Array.from({ length: Math.max(1, connectionLimit) }, (_, i) =>
+          i === 0 ? "tiktok" : "messenger",
+        ),
+        seats: seatLimit,
+        cycle: "monthly",
+        baseIncludedChannel: "tiktok",
+      }),
     [connectionLimit, seatLimit],
   );
-  const allowance = aiAllowance(topupRemaining);
+  const allowance = aiAllowance(0, topupRemaining);
   const pause = aiPauseState(subscription);
   const pending = requests.filter((r) => r.status === "pending");
 
@@ -303,7 +311,7 @@ export default function BillingPage() {
               {loading ? "Loading…" : subscription?.plan ?? "No active plan"}
             </p>
             <p className="text-sm text-slate-500">
-              {fmtMmk(monthlyTotal)}/month at your current connections and seats
+              {fmtMmk(monthlyTotal.total)}/month at your current connections and seats
             </p>
           </div>
           <span
@@ -346,7 +354,7 @@ export default function BillingPage() {
               <Sparkles className="h-3.5 w-3.5" aria-hidden /> AI replies
             </dt>
             <dd className="mt-1 font-semibold">
-              {allowance}/month
+              {allowance.total}/month
               {topupRemaining > 0 && (
                 <span className="block text-xs font-normal text-slate-500">
                   incl. {topupRemaining} top-up left

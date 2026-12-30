@@ -83,7 +83,7 @@ export async function POST(request: NextRequest) {
   if (!adminUser) {
     return NextResponse.json({ error: "Admin access required." }, { status: 403 });
   }
-  const actorEmail = adminUser.email ?? "admin";
+  const actorEmail = adminUser;
 
   let body: Record<string, unknown>;
   try {
@@ -204,7 +204,7 @@ async function applyEntitlement(
   billingRequest: BillingRequestRow,
 ): Promise<Record<string, unknown>> {
   const admin = createAdminClient();
-  const { shop_id: shopId, kind, amount } = billingRequest;
+  const { shop_id: shopId, kind, amount_mmk: amount } = billingRequest;
 
   if (kind === "ai_topup") {
     const packs = Math.max(1, Math.floor(amount / PRICING.topupPrice));
