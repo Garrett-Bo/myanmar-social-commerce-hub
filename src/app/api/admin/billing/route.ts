@@ -40,7 +40,7 @@ interface BillingRequestRow {
   id: string;
   shop_id: string;
   kind: BillingKind;
-  amount: number;
+  amount_mmk: number;
   method: string;
   txn_id: string;
   sender_name: string | null;
@@ -134,7 +134,7 @@ export async function POST(request: NextRequest) {
       .from("billing_requests")
       .update({
         status: "rejected",
-        review_reason: reason,
+        reject_reason: reason,
         reviewed_by: actorEmail,
         reviewed_at: reviewedAt,
       })
@@ -153,7 +153,7 @@ export async function POST(request: NextRequest) {
     .from("billing_requests")
     .update({
       status: "approved",
-      review_reason: reason || null,
+      reject_reason: reason || null,
       reviewed_by: actorEmail,
       reviewed_at: reviewedAt,
     })
@@ -172,12 +172,11 @@ export async function POST(request: NextRequest) {
   try {
     const { error: paymentError } = await admin.from("payments").insert({
       shop_id: billingRequest.shop_id,
-      amount: billingRequest.amount,
+      amount_mmk: billingRequest.amount_mmk,
       method: billingRequest.method,
-      txn_id: billingRequest.txn_id,
-      kind: billingRequest.kind,
-      status: "confirmed",
-      billing_request_id: billingRequest.id,
+      status: "paid",
+      period: billingRequest.kind,
+      note: `txn ${billingRequest.txn_id} req ${billingRequest.id}`,
     });
     if (paymentError) throw paymentError;
 
@@ -208,20 +207,20 @@ async function applyEntitlement(
   const { shop_id: shopId, kind, amount } = billingRequest;
 
   if (kind === "ai_topup") {
-    const packs = Math.max(1, Math.floor(amount / PRICING.aiTopupPrice));
-    const replies = packs * PRICING.aiTopupReplies;
+    const packs = Math.max(1, Math.floor(amount / PRICING.topupPrice));
+    const replies = packs * PRICING.topupReplies;
     const { error } = await admin.from("ai_topups").insert({
       shop_id: shopId,
       replies,
-      remaining: replies,
-      billing_request_id: billingRequest.id,
+      amount_mmk: billingRequest.amount_mmk,
+      granted_by: "billing_request",
     });
     if (error) throw error;
     return { kind, repliesGranted: replies };
   }
 
   const { data: subscription } = await admin
-    .from("subscriptions")
+    .from("shop_subscriptions")
     .select("*")
     .eq("shop_id", shopId)
     .order("created_at", { ascending: false })
@@ -241,13 +240,8 @@ async function applyEntitlement(
       ? new Date(subscription.current_period_end)
       : null;
     const base = currentEnd && currentEnd > now ? currentEnd : now;
-    patch.plan = kind;
-    patch.current_period_start = (subscription?.current_period_start &&
-    currentEnd &&
-    currentEnd > now
-      ? new Date(subscription.current_period_start)
-      : now
-    ).toISOString();
+    patch.cycle = kind;
+    
     patch.current_period_end = addMonths(base, kind === "annual" ? 12 : 1).toISOString();
     patch.ai_paused = false;
     patch.grace_ends_at = null;
@@ -259,28 +253,27 @@ async function applyEntitlement(
 
   if (subscription) {
     const { error } = await admin
-      .from("subscriptions")
+      .from("shop_subscriptions")
       .update(patch)
-      .eq("id", subscription.id);
+      .eq("shop_id", shopId);
     if (error) throw error;
-    return { kind, subscriptionId: subscription.id, ...patch };
+    return { kind, subscriptionId: shopId, ...patch };
   }
 
   const { data: created, error } = await admin
-    .from("subscriptions")
+    .from("shop_subscriptions")
     .insert({
       shop_id: shopId,
-      plan: kind === "annual" ? "annual" : "monthly",
+      cycle: kind === "annual" ? "annual" : "monthly",
       paid_connections: paidConnections(null),
       paid_seats: paidSeats(null),
-      current_period_start: now.toISOString(),
       current_period_end: addMonths(now, kind === "annual" ? 12 : 1).toISOString(),
       ...patch,
     })
-    .select("id")
+    .select("shop_id")
     .single();
   if (error) throw error;
-  return { kind, subscriptionId: created.id, created: true, ...patch };
+  return { kind, subscriptionId: created.shop_id, created: true, ...patch };
 }
 
 async function safeAudit(
@@ -290,18 +283,13 @@ async function safeAudit(
   metadata: Record<string, unknown>,
 ): Promise<void> {
   try {
-    await audit({
-      actorEmail,
-      action,
-      shopId: billingRequest.shop_id,
-      metadata: {
+    await audit(actorEmail, action, billingRequest.shop_id, {
         billingRequestId: billingRequest.id,
         kind: billingRequest.kind,
-        amount: billingRequest.amount,
+        amount_mmk: billingRequest.amount_mmk,
         method: billingRequest.method,
         txnId: billingRequest.txn_id,
         ...metadata,
-      },
     });
   } catch {
     // Audit failure must not undo a completed billing decision; the
