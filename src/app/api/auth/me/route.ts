@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { isDbConfigured, query } from '@/lib/db/postgres';
+import { demoModeAllowed, isDbConfigured, productionDbMissing, query } from '@/lib/db/postgres';
 import { getCurrentUser } from '@/lib/auth/session';
 import { isAdminEmail } from '@/lib/auth/require';
 import { jsonError } from '@/lib/auth/http';
@@ -13,8 +13,12 @@ export const dynamic = 'force-dynamic';
  * Configured but signed out: 401.
  */
 export async function GET() {
+  if (productionDbMissing()) {
+    return jsonError(503, 'Server is not configured (DATABASE_URL missing).');
+  }
   if (!isDbConfigured()) {
-    return NextResponse.json({ user: null, shops: [], demo: true });
+    // Demo preview only outside production (see demoModeAllowed).
+    return NextResponse.json({ user: null, shops: [], demo: demoModeAllowed() });
   }
   const user = await getCurrentUser();
   if (!user) return jsonError(401, 'Sign in required.');
@@ -38,7 +42,8 @@ export async function GET() {
   );
 
   return NextResponse.json({
-    user: { id: user.id, email: user.email, isAdmin: isAdminEmail(user.email) },
+    user: { id: user.id, email: user.email, emailVerified: user.emailVerified,
+      isAdmin: user.emailVerified && isAdminEmail(user.email) },
     shops,
     demo: false,
   });

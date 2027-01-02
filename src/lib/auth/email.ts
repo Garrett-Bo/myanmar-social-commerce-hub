@@ -71,3 +71,14 @@ export async function sendInviteEmail(
     text: `You have been invited to join ${shopName ?? 'a shop'} on ShweShop (link valid for 7 days):\n${link}`,
   });
 }
+
+export async function sendVerificationEmail(to: string, token: string): Promise<void> {
+  const link = `${appUrl()}/verify-email?token=${encodeURIComponent(token)}`;
+  await sendEmail({
+    to,
+    subject: 'Verify your ShweShop email',
+    text: `Verify your ShweShop email (link valid for 24 hours):\n${link}\n\n` +
+      'You need a verified email to create a shop, accept a team invitation, or use admin access. ' +
+      'If you did not create this account, ignore this email.',
+  });
+}

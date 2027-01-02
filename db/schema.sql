@@ -5,6 +5,10 @@
 -- policies and Supabase roles. Tenancy is enforced in the app layer
 -- (src/lib/auth/require.ts) — there is no RLS safety net anymore.
 --
+-- BASELINE for fresh databases (migration 000). Existing databases must
+-- upgrade through db/migrations/*.sql via `npm run db:migrate`, which
+-- tracks applied versions in schema_migrations — re-running this file
+-- alone does NOT upgrade existing tables.
 -- Idempotent: safe to re-run (IF NOT EXISTS everywhere). It does NOT convert
 -- an existing Supabase database in place (auth.users FKs/RLS would remain);
 -- point DATABASE_URL at a fresh database and run `npm run db:migrate`.
@@ -28,6 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email TEXT NOT NULL UNIQUE, -- stored lower-cased by the app
     password_hash TEXT NOT NULL, -- scrypt$N$r$p$salt$hash (src/lib/auth/password.ts)
+    email_verified_at TIMESTAMPTZ, -- NULL = unverified (no admin/invite/shop-create)
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -121,8 +126,8 @@ CREATE TABLE IF NOT EXISTS channel_connections (
     platform TEXT NOT NULL CHECK (platform IN ('facebook', 'tiktok', 'telegram', 'viber')),
     account_name TEXT NOT NULL,
     page_id TEXT NOT NULL,
-    access_token TEXT NOT NULL, -- server-only; never select into API responses (use token_hint)
-    webhook_secret TEXT,
+    access_token TEXT NOT NULL, -- AES-256-GCM encrypted (enc:v1:...), server-only
+    webhook_secret TEXT, -- encrypted the same way when present
     avatar_url TEXT,
     is_active BOOLEAN NOT NULL DEFAULT true,
     status TEXT NOT NULL DEFAULT 'active'
@@ -144,6 +149,10 @@ CREATE INDEX IF NOT EXISTS idx_channel_connections_routing ON channel_connection
 CREATE INDEX IF NOT EXISTS channel_connections_shop_platform_idx ON channel_connections (shop_id, platform);
 CREATE INDEX IF NOT EXISTS channel_connections_shop_active_idx ON channel_connections (shop_id)
     WHERE is_active = true;
+-- Global channel ownership: one page/account, one shop (010).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_channel_platform_page_global
+    ON channel_connections (platform, page_id)
+    WHERE page_id IS NOT NULL AND page_id <> '' AND status <> 'disconnected';
 
 -- -----------------------------------------------------------------------------
 -- Products + orders (001 + 007 payment_type; items stay JSONB, no order_items)
@@ -348,6 +357,7 @@ CREATE TABLE IF NOT EXISTS shop_subscriptions (
     current_period_end TIMESTAMPTZ,
     paid_connections INTEGER NOT NULL DEFAULT 1 CHECK (paid_connections >= 1),
     paid_seats INTEGER NOT NULL DEFAULT 1 CHECK (paid_seats >= 1),
+    extras_expire_at TIMESTAMPTZ, -- add-ons are period-bound, not lifetime
     ai_paused BOOLEAN NOT NULL DEFAULT false,
     grace_ends_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -378,6 +388,16 @@ CREATE TABLE IF NOT EXISTS ai_topups (
     granted_by TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS ai_reservations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('ai', 'slip_vision')),
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ai_reservations_shop_expiry
+    ON ai_reservations (shop_id, expires_at);
 
 CREATE TABLE IF NOT EXISTS payments (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -483,15 +503,25 @@ CREATE TABLE IF NOT EXISTS billing_requests (
     sender_name TEXT,
     sender_phone TEXT,
     slip_data JSONB NOT NULL DEFAULT '{}'::jsonb, -- extracted slip fields only, never the image
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+    expires_at TIMESTAMPTZ, -- pending claims expire after 7 days
     reviewed_by TEXT,
     reviewed_at TIMESTAMPTZ,
     reject_reason TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS billing_requests_txn_unique_idx
-    ON billing_requests (method, txn_id)
-    WHERE txn_id IS NOT NULL AND txn_id <> '' AND status IN ('pending', 'approved');
+-- Shop-scoped pending duplicate block (no cross-shop DoS) + globally
+-- unique approved txn (never approved twice). See migration 010.
+CREATE UNIQUE INDEX IF NOT EXISTS billing_requests_txn_shop_unique_idx
+    ON billing_requests (shop_id, method, lower(txn_id))
+    WHERE txn_id IS NOT NULL AND txn_id <> ''
+      AND status IN ('pending', 'approved');
+CREATE UNIQUE INDEX IF NOT EXISTS billing_requests_txn_approved_unique_idx
+    ON billing_requests (method, lower(txn_id))
+    WHERE txn_id IS NOT NULL AND txn_id <> '' AND status = 'approved';
+CREATE INDEX IF NOT EXISTS billing_requests_pending_expiry_idx
+    ON billing_requests (expires_at) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS billing_requests_shop_status_idx
     ON billing_requests (shop_id, status, created_at DESC);
 -- 009: widen billing_requests.method for ayapay/bank/other (idempotent;

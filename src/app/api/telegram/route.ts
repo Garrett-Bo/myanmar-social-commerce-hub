@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { sendTelegramOrderNotification } from '@/lib/telegram';
 import { INITIAL_SHOP } from '@/lib/store';
 import { AuthError, requireShopMember } from '@/lib/auth/require';
-import { isDbConfigured, queryOne } from '@/lib/db/postgres';
+import { demoModeAllowed, isDbConfigured, queryOne } from '@/lib/db/postgres';
+import { decryptSecret } from '@/lib/channels/secret-crypto';
+import { readJsonOrNull } from '@/lib/http/request';
 import type { Order, Shop } from '@/types';
 
 /**
@@ -14,7 +16,7 @@ import type { Order, Shop } from '@/types';
  */
 export async function POST(req: NextRequest) {
   try {
-    const { order, shopId } = (await req.json()) as {
+    const { order, shopId } = ((await readJsonOrNull(req, 64 * 1024)) ?? {}) as {
       order: Order;
       shopId?: string;
       shop?: { id?: string };
@@ -22,6 +24,9 @@ export async function POST(req: NextRequest) {
     if (!order) return NextResponse.json({ success: false, error: 'order is required' }, { status: 400 });
 
     if (!isDbConfigured()) {
+      if (!demoModeAllowed()) {
+        return NextResponse.json({ success: false, error: 'Server is not configured.' }, { status: 503 });
+      }
       const success = await sendTelegramOrderNotification(order, INITIAL_SHOP);
       return NextResponse.json({ success, demo: true });
     }
@@ -51,7 +56,7 @@ export async function POST(req: NextRequest) {
     const shop: Shop = {
       id: row.id, name: row.name, ownerEmail: row.owner_email,
       telegramChatId: row.telegram_chat_id ?? undefined,
-      telegramBotToken: row.telegram_bot_token ?? undefined,
+      telegramBotToken: decryptSecret(row.telegram_bot_token) ?? undefined,
     };
     const success = await sendTelegramOrderNotification(order, shop);
     return NextResponse.json({ success });

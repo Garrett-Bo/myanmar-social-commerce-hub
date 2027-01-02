@@ -17,15 +17,20 @@ export interface AuthUser {
   id: string;
   email: string;
   createdAt: string;
+  emailVerified: boolean;
 }
 
-type UserRow = { id: string; email: string; created_at: Date | string };
+type UserRow = {
+  id: string; email: string; created_at: Date | string;
+  email_verified_at?: Date | string | null;
+};
 
 function toUser(row: UserRow): AuthUser {
   return {
     id: row.id,
     email: row.email,
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+    emailVerified: Boolean(row.email_verified_at),
   };
 }
 
@@ -75,7 +80,7 @@ export async function getUserFromCookieValue(
   const token = parseSessionCookie(value);
   if (!token) return null;
   const row = await queryOne<UserRow & { session_id: string; expires_at: Date | string }>(
-    `SELECT u.id, u.email, u.created_at, s.id AS session_id, s.expires_at
+    `SELECT u.id, u.email, u.created_at, u.email_verified_at, s.id AS session_id, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1`,

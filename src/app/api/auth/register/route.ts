@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server';
 import { queryOne } from '@/lib/db/postgres';
 import { hashPassword } from '@/lib/auth/password';
 import { createSession } from '@/lib/auth/session';
-import { checkRateLimit, clientIp } from '@/lib/auth/rate-limit';
+import { checkRateLimits, clientIp } from '@/lib/auth/rate-limit';
+import { createAuthToken } from '@/lib/auth/tokens';
+import { sendVerificationEmail } from '@/lib/auth/email';
 import {
   demoModeResponse, jsonError, normalizeEmail, readJsonBody,
   validatePassword, PASSWORD_RULE_MESSAGE,
@@ -21,7 +23,10 @@ export async function POST(request: Request) {
   if (!email) return jsonError(400, 'Enter a valid email address.');
   if (!password) return jsonError(400, PASSWORD_RULE_MESSAGE);
 
-  const limit = checkRateLimit(`register:${clientIp(request)}:${email}`, 5, 15 * 60 * 1000);
+  const limit = checkRateLimits([
+    { key: `register:ip:${clientIp(request)}`, limit: 5, windowMs: 60 * 60 * 1000 },
+    { key: `register:email:${email}`, limit: 3, windowMs: 60 * 60 * 1000 },
+  ]);
   if (!limit.ok) {
     return jsonError(429, 'Too many attempts. Try again later.', {
       'Retry-After': String(limit.retryAfterSec),
@@ -40,9 +45,27 @@ export async function POST(request: Request) {
     return jsonError(409, 'Unable to register with those details. Try signing in instead.');
   }
 
+  // Email verification (own signed expiring token, 24h). The session is
+  // created so the user can request a resend, but unverified accounts
+  // cannot be admin, accept invitations, or create shops (require.ts).
+  // Dev without SMTP: the link is logged server-side only (email.ts);
+  // it is never returned in this response.
+  try {
+    const token = await createAuthToken({
+      purpose: 'email_verify', userId: user.id, email: user.email,
+    });
+    await sendVerificationEmail(user.email, token);
+  } catch (err) {
+    console.error('[auth] verification email failed', err);
+  }
   await createSession(user.id, {
     userAgent: request.headers.get('user-agent'),
     ip: clientIp(request),
   });
-  return NextResponse.json({ user: { id: user.id, email: user.email } }, { status: 201 });
+  return NextResponse.json(
+    { user: { id: user.id, email: user.email, emailVerified: false },
+      emailVerificationRequired: true,
+      message: 'Check your email for a verification link (valid 24 hours).' },
+    { status: 201 },
+  );
 }

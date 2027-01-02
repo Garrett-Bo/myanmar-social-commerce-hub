@@ -3,12 +3,13 @@ import 'server-only';
 import { normalizeBurmese } from '@/lib/burmese-converter';
 import { processCustomerMessage } from '@/lib/gemini-agent';
 import { db } from '@/lib/db';
-import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
+import { demoModeAllowed, isDbConfigured, query, queryOne } from '@/lib/db/postgres';
+import { decryptSecret } from '@/lib/channels/secret-crypto';
 import { rowToProduct, type ProductRow } from '@/lib/data/products';
 import { createChatOrder } from '@/lib/data/orders';
 import type { PlatformType, Shop } from '@/types';
 import { logReplyUsage } from '@/lib/ai/usage';
-import { aiBlockHoldingReply, checkAiAllowance } from '@/lib/ai/allowance';
+import { aiBlockHoldingReply, releaseAiReservation, reserveAiReply } from '@/lib/ai/allowance';
 import { tryRuleReply } from '@/lib/ai/rule-reply';
 
 /**
@@ -54,6 +55,10 @@ type ConversationRow = {
 /** Returns reply text, or null when no shop / duplicate / nothing to send. */
 export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply: string; accessToken?: string; shopName: string } | null> {
   const normalized = normalizeBurmese(msg.text);
+  if (!isDbConfigured() && !demoModeAllowed()) {
+    console.error('[webhook] production without DATABASE_URL: failing closed');
+    return null;
+  }
   if (!isDbConfigured()) {
     // Demo fallback: existing mock behaviour, unchanged.
     const match = msg.pageId ? await db.findShopByChannel(msg.platform, msg.pageId) : null;
@@ -71,18 +76,26 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     return { reply: ai.replyTextMm, accessToken: match.channel?.accessToken, shopName: match.shop.name };
   }
 
-  const channel = await queryOne<ChannelShopRow>(
+  // Unambiguous routing: the global unique index should make >1 row
+  // impossible; if legacy duplicates exist, fail closed instead of
+  // guessing which shop owns the page.
+  const channelRows = await query<ChannelShopRow>(
     `SELECT c.id AS channel_id, c.access_token,
             s.id AS shop_id, s.name AS shop_name, s.owner_email,
             s.kpay_number, s.kpay_name, s.wave_number, s.wave_name
        FROM channel_connections c
        JOIN shops s ON s.id = c.shop_id
       WHERE c.platform = $1 AND c.page_id = $2 AND c.is_active = true
-      ORDER BY c.updated_at DESC
-      LIMIT 1`,
+        AND c.status <> 'disconnected'
+      LIMIT 2`,
     [msg.platform, msg.pageId],
   );
-  if (!channel) { console.warn(`[${msg.platform} Webhook] No shop for page ${msg.pageId}`); return null; }
+  if (channelRows.length !== 1) {
+    console.warn(`[${msg.platform} Webhook] ${channelRows.length} shops for page ${msg.pageId}; dropping`);
+    return null;
+  }
+  const channel = { ...channelRows[0],
+    access_token: decryptSecret(channelRows[0].access_token) ?? '' };
   const shop: Shop = { id: channel.shop_id, name: channel.shop_name, ownerEmail: channel.owner_email,
     kpayNumber: channel.kpay_number ?? undefined, kpayName: channel.kpay_name ?? undefined,
     waveNumber: channel.wave_number ?? undefined, waveName: channel.wave_name ?? undefined };
@@ -140,7 +153,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
   // allowance, then the daily cap. Zero-cost rule replies stay allowed
   // and do not count against the allowance (see lib/ai/allowance.ts);
   // otherwise a Burmese holding reply is stored and sent.
-  const allowance = await checkAiAllowance(shop.id);
+  const allowance = await reserveAiReply(shop.id);
   if (!allowance.allowed) {
     const rule = tryRuleReply({ message: normalized, shop, products,
       customerName: msg.customerName });
@@ -158,7 +171,8 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
       [conv.id, shop.id, holding],
     );
     if (rule) {
-      void logReplyUsage(shop.id, { aiSource: 'rule', aiProvider: 'rule', costMmk: 0 });
+      await logReplyUsage(shop.id, { aiSource: 'rule', aiProvider: 'rule', costMmk: 0 })
+        .catch((e) => console.error('[webhook] rule usage log failed', e));
     }
     return { reply: holding, accessToken: channel.access_token, shopName: shop.name };
   }
@@ -176,39 +190,43 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     content: r.normalized_content ?? r.raw_content,
   }));
 
-  const ai = await processCustomerMessage(normalized, {
-    shop, products,
-    customerName: msg.customerName || `Customer (${msg.senderId.slice(-4)})`,
-    conversationHistory: history.length ? history : [{ role: 'user', content: normalized }],
-    platform: msg.platform,
-    senderPlatformId: msg.senderId,
-    // Real mode: a completed checkout is inserted into the Postgres orders
-    // table for the shop resolved above from the channel row (never a
-    // payload shop_id), linked to this conversation. The platform message
-    // id is the idempotency key, so a redelivered webhook cannot create a
-    // second order even if it somehow gets past the message dedupe above.
-    orderPersistence: 'postgres',
-    persistOrder: (draft) => createChatOrder(shop.id, {
-      ...draft,
-      conversationId: conv.id,
-      idempotencyKey: msg.platformMessageId
-        ? `webhook:${msg.platform}:${msg.platformMessageId}`
-        : undefined,
-    }),
-  });
+  try {
+    const ai = await processCustomerMessage(normalized, {
+      shop, products,
+      customerName: msg.customerName || `Customer (${msg.senderId.slice(-4)})`,
+      conversationHistory: history.length ? history : [{ role: 'user', content: normalized }],
+      platform: msg.platform,
+      senderPlatformId: msg.senderId,
+      // Real mode: a completed checkout is inserted into the Postgres orders
+      // table for the shop resolved above from the channel row (never a
+      // payload shop_id), linked to this conversation. The platform message
+      // id is the idempotency key, so a redelivered webhook cannot create a
+      // second order even if it somehow gets past the message dedupe above.
+      orderPersistence: 'postgres',
+      persistOrder: (draft) => createChatOrder(shop.id, {
+        ...draft,
+        conversationId: conv.id,
+        idempotencyKey: msg.platformMessageId
+          ? `webhook:${msg.platform}:${msg.platformMessageId}`
+          : undefined,
+      }),
+    });
 
-  await query(
-    `INSERT INTO messages
-       (shop_id, conversation_id, platform, sender_type, raw_content, normalized_content)
-     VALUES ($1, $2, $3, 'ai', $4, $4)`,
-    [shop.id, conv.id, msg.platform, ai.replyTextMm],
-  );
-  await query(
-    `UPDATE conversations SET last_message = $3, last_message_at = now()
-      WHERE id = $1 AND shop_id = $2`,
-    [conv.id, shop.id, ai.replyTextMm],
-  );
+    await query(
+      `INSERT INTO messages
+         (shop_id, conversation_id, platform, sender_type, raw_content, normalized_content)
+       VALUES ($1, $2, $3, 'ai', $4, $4)`,
+      [shop.id, conv.id, msg.platform, ai.replyTextMm],
+    );
+    await query(
+      `UPDATE conversations SET last_message = $3, last_message_at = now()
+        WHERE id = $1 AND shop_id = $2`,
+      [conv.id, shop.id, ai.replyTextMm],
+    );
 
-  void logReplyUsage(shop.id, ai);
-  return { reply: ai.replyTextMm, accessToken: channel.access_token, shopName: shop.name };
+    await logReplyUsage(shop.id, ai); // awaited: metering must not drift
+    return { reply: ai.replyTextMm, accessToken: channel.access_token, shopName: shop.name };
+  } finally {
+    await releaseAiReservation(allowance.reservationId);
+  }
 }

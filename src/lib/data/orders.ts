@@ -2,7 +2,7 @@ import 'server-only';
 
 import type { Order, OrderStatus, PaymentMethod, PlatformType, OrderItem } from '@/types';
 import { isDbConfigured, query, queryOne, withTransaction } from '@/lib/db/postgres';
-import { requireShopMember } from '@/lib/auth/require';
+import { AuthError, requireShopMember } from '@/lib/auth/require';
 import { db } from '@/lib/db';
 
 /**
@@ -66,7 +66,12 @@ export async function updateOrderStatus(
     if (!updated) throw new Error('Order not found');
     return updated;
   }
-  const { user } = await requireShopMember(shopId);
+  const { user, role } = await requireShopMember(shopId);
+  // Money decisions are owner-only: confirming (stock + payment accepted)
+  // and cancelling. Staff can still mark shipped / pending states.
+  if ((status === 'confirmed' || status === 'cancelled') && role !== 'owner') {
+    throw new AuthError(403, 'Only the shop owner can confirm or cancel orders.');
+  }
   // Confirming goes through the atomic confirm_order() function: status
   // change + stock decrement + audit row in one transaction, never negative
   // stock, and it re-checks membership for p_user_id inside the database.

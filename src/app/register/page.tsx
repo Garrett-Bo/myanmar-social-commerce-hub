@@ -36,8 +36,10 @@ export default function RegisterPage() {
         </div>
         <h1 className="mt-4 text-lg font-bold">Create your ShweShop account</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Then create your shop. Invited by a shop owner? Register with the
-          exact email the invitation was sent to, then open the invite link.
+          Then verify your email from the link we send you — a verified
+          email is required to create a shop or accept a team invitation.
+          Invited by a shop owner? Register with the exact email the
+          invitation was sent to, verify it, then open the invite link.
         </p>
         {isDemo && (
           <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">

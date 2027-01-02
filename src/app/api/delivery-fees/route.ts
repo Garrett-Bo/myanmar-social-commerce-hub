@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readJsonOrNull } from '@/lib/http/request';
 import { AuthError } from '@/lib/auth/require';
 import { listDeliveryFees, upsertDeliveryFee, seedDeliveryFees } from '@/lib/data/delivery';
 import type { DeliveryFee } from '@/types';
@@ -21,7 +22,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json().catch(() => ({}))) as {
+    const body = ((await readJsonOrNull(request, 64 * 1024)) ?? {}) as {
       action?: string; shopId?: string; fee?: DeliveryFee;
     };
     if (body.action === 'seed' && body.shopId) {

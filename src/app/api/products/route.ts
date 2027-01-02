@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readJsonOrNull } from '@/lib/http/request';
 import { AuthError } from '@/lib/auth/require';
 import {
   listProducts, createProduct, adjustProductStock, deleteProduct,
@@ -25,7 +26,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json().catch(() => ({}))) as { product?: Omit<Product, 'id'> };
+    const body = ((await readJsonOrNull(request, 64 * 1024)) ?? {}) as { product?: Omit<Product, 'id'> };
     if (!body.product?.shopId || !body.product?.nameMm) {
       return NextResponse.json({ error: 'A shop and product name are required.' }, { status: 400 });
     }
@@ -35,7 +36,7 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const body = (await request.json().catch(() => ({}))) as {
+    const body = ((await readJsonOrNull(request, 64 * 1024)) ?? {}) as {
       shopId?: string; productId?: string; delta?: number;
     };
     if (!body.shopId || !body.productId || typeof body.delta !== 'number') {
@@ -47,7 +48,7 @@ export async function PATCH(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const body = (await request.json().catch(() => ({}))) as { shopId?: string; productId?: string };
+    const body = ((await readJsonOrNull(request, 64 * 1024)) ?? {}) as { shopId?: string; productId?: string };
     if (!body.shopId || !body.productId) {
       return NextResponse.json({ error: 'shopId and productId are required.' }, { status: 400 });
     }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { handleInboundMessage } from '@/lib/webhooks/process';
 import { sendFacebookMessage } from '@/lib/facebook';
+import { BodyTooLargeError, readTextLimited } from '@/lib/http/request';
 
 
 // Verify Meta's X-Hub-Signature-256 HMAC over the RAW request body.
@@ -27,9 +28,14 @@ export async function GET(req: NextRequest) {
   const token = searchParams.get('hub.verify_token');
   const challenge = searchParams.get('hub.challenge');
 
-  const VERIFY_TOKEN = process.env.FB_VERIFY_TOKEN || 'shwe_shop_fb_token_2026';
 
-  if (mode === 'subscribe' && token === VERIFY_TOKEN) {
+  // No hardcoded fallback: FB_VERIFY_TOKEN (or FACEBOOK_VERIFY_TOKEN)
+  // must be set, compared in constant time. Unset = fail closed.
+  const verifyToken = process.env.FB_VERIFY_TOKEN || process.env.FACEBOOK_VERIFY_TOKEN;
+  const tokenOk = Boolean(verifyToken && token
+    && Buffer.from(token).length === Buffer.from(verifyToken).length
+    && timingSafeEqual(Buffer.from(token), Buffer.from(verifyToken as string)));
+  if (mode === 'subscribe' && tokenOk && challenge) {
     console.log('[Facebook Webhook Verified]');
     return new Response(challenge, { status: 200 });
   }
@@ -43,20 +49,28 @@ export async function GET(req: NextRequest) {
 // Graph API when a token exists. Always 200 after signature verification so
 // Meta does not retry-storm; failures are logged.
 export async function POST(req: NextRequest) {
-  const rawBody = await req.text();
+  let rawBody: string;
+  try {
+    rawBody = await readTextLimited(req, 256 * 1024);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    }
+    throw err;
+  }
   if (!verifyFacebookSignature(rawBody, req.headers.get('x-hub-signature-256'))) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
   }
   try {
     const body = JSON.parse(rawBody);
     if (body.object !== 'page') return NextResponse.json({ status: 'EVENT_RECEIVED' }, { status: 200 });
-    for (const entry of body.entry ?? []) {
-      for (const event of entry.messaging ?? []) {
+    for (const entry of (body.entry ?? []).slice(0, 20)) {
+      for (const event of (entry.messaging ?? []).slice(0, 20)) {
         try {
           if (!event?.message?.text || event.message.is_echo) continue;
           const result = await handleInboundMessage({
             platform: 'facebook', pageId: entry.id, senderId: event.sender.id,
-            platformMessageId: event.message.mid, text: event.message.text,
+            platformMessageId: event.message.mid, text: String(event.message.text).slice(0, 4000),
           });
           if (!result) continue;
           const token = result.accessToken || process.env.FB_PAGE_ACCESS_TOKEN;

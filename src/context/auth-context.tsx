@@ -14,7 +14,7 @@ import { apiPatch, apiPost } from '@/lib/client-api';
  * - Demo mode (server reports demo: true): mock shops, labelled via isDemo.
  */
 
-export interface AuthUser { id: string; email: string; isAdmin?: boolean }
+export interface AuthUser { id: string; email: string; isAdmin?: boolean; emailVerified?: boolean }
 
 interface AuthContextType {
   user: AuthUser | null;

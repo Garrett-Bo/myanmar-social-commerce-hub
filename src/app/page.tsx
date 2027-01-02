@@ -22,6 +22,8 @@ import {
   MessageSquare,
   Play,
   Receipt,
+  ArrowLeft,
+  Info,
 } from 'lucide-react';
 import { FacebookIcon, TikTokIcon } from '@/components/icons';
 
@@ -101,6 +103,9 @@ export default function UnifiedInboxPage() {
   const [inboxError, setInboxError] = useState('');
   const [inboxLoading, setInboxLoading] = useState(false);
   const [showSlipPanel, setShowSlipPanel] = useState(false);
+  // Mobile: one pane at a time (list -> chat -> details, with back
+  // buttons). Desktop (lg:) always shows all three panes.
+  const [mobilePane, setMobilePane] = useState<'list' | 'chat' | 'panel'>('list');
 
   // Load tenant-scoped data when currentShop changes
   useEffect(() => {
@@ -299,7 +304,7 @@ export default function UnifiedInboxPage() {
   return (
     <div className="flex-1 flex flex-col lg:flex-row h-[calc(100dvh-3.5rem-3.5rem)] lg:h-[calc(100dvh-3.5rem)] overflow-hidden bg-slate-100">
       {/* 1. LEFT SIDEBAR: Conversations List & Filters */}
-      <div className="w-full lg:w-80 bg-white border-r border-slate-200 flex flex-col shrink-0">
+      <div className={`w-full lg:w-80 bg-white border-r border-slate-200 flex-col shrink-0 min-h-0 flex-1 lg:flex-none ${mobilePane === 'list' ? 'flex' : 'hidden'} lg:flex`}>
         {/* Filter Tabs */}
         <div className="p-3 border-b border-slate-200">
           <div className="flex items-center justify-between mb-2">
@@ -352,7 +357,7 @@ export default function UnifiedInboxPage() {
             return (
               <div
                 key={conv.id}
-                onClick={() => setSelectedConvId(conv.id)}
+                onClick={() => { setSelectedConvId(conv.id); setMobilePane('chat'); }}
                 className={`p-3.5 cursor-pointer transition-colors relative flex space-x-3 items-start ${
                   isSelected ? 'bg-amber-50/50 border-l-4 border-amber-600' : 'hover:bg-slate-50'
                 }`}
@@ -419,12 +424,17 @@ export default function UnifiedInboxPage() {
       </div>
 
       {/* 2. CENTER: Live Conversation Chat Window */}
-      <div className="flex-1 flex flex-col bg-white border-r border-slate-200 overflow-hidden">
+      <div className={`flex-1 flex-col bg-white border-r border-slate-200 overflow-hidden min-h-0 ${mobilePane === 'chat' ? 'flex' : 'hidden'} lg:flex`}>
         {activeConversation ? (
           <>
             {/* Chat Header */}
-            <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
-              <div className="flex items-center space-x-3">
+            <div className="p-3 sm:p-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50/50">
+              <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
+                <button type="button" onClick={() => setMobilePane('list')}
+                  aria-label="Back to inbox list"
+                  className="lg:hidden shrink-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700">
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
                 <div aria-hidden className="w-10 h-10 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-sm font-bold text-slate-600 shrink-0">
                 {(activeConversation?.customerName || '?').trim().charAt(0).toUpperCase()}
               </div>
@@ -456,7 +466,12 @@ export default function UnifiedInboxPage() {
               </div>
 
               {/* AI vs Human Toggle Switch */}
-              <div className="flex items-center space-x-3">
+              <div className="flex items-center gap-2 shrink-0">
+                <button type="button" onClick={() => setMobilePane('panel')}
+                  aria-label="Open conversation details"
+                  className="lg:hidden inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700">
+                  <Info className="w-5 h-5" />
+                </button>
                 <button
                   onClick={() => toggleAiStatus(activeConversation.id)}
                   className={`flex items-center gap-1.5 min-h-11 px-3 rounded-lg text-xs font-semibold border ${
@@ -603,6 +618,10 @@ export default function UnifiedInboxPage() {
             <div className="w-16 h-16 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center mb-4">
               <MessageSquare className="w-8 h-8" />
             </div>
+            <button type="button" onClick={() => setMobilePane('list')}
+              className="lg:hidden mb-4 inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700">
+              <ArrowLeft className="w-4 h-4" /> Back to inbox
+            </button>
             <h3 className="font-bold text-slate-900 text-base mb-1">No Active Conversations</h3>
             <p className="text-xs text-slate-500 max-w-sm mb-4">
               {isDemo
@@ -614,7 +633,15 @@ export default function UnifiedInboxPage() {
       </div>
 
       {/* 3. RIGHT SIDEBAR: demo simulator (demo only) & catalog stock */}
-      <div className="w-full lg:w-96 bg-white border-l border-slate-200 flex flex-col shrink-0 overflow-y-auto">
+      <div className={`w-full lg:w-96 bg-white border-l border-slate-200 flex-col shrink-0 overflow-y-auto min-h-0 flex-1 lg:flex-none ${mobilePane === 'panel' ? 'flex' : 'hidden'} lg:flex`}>
+        <div className="lg:hidden flex items-center gap-2 border-b border-slate-200 p-3">
+          <button type="button" onClick={() => setMobilePane('chat')}
+            aria-label="Back to conversation"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700">
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <span className="text-sm font-bold text-slate-800">Details</span>
+        </div>
         {isDemo ? (
         <div className="p-4 border-b border-slate-200 bg-slate-900 text-white">
           <div className="flex items-center justify-between mb-2">

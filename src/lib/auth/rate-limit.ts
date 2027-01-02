@@ -29,7 +29,26 @@ export function checkRateLimit(
 }
 
 export function clientIp(request: Request): string {
-  const forwarded = request.headers.get('x-forwarded-for');
-  if (forwarded) return forwarded.split(',')[0].trim();
-  return request.headers.get('x-real-ip') ?? 'unknown';
+  // Forwarded headers are spoofable when the app is reachable directly.
+  // Only trust them when TRUST_PROXY_HEADERS=true, i.e. a known proxy
+  // (Vercel/Railway/nginx you control) overwrites them. Otherwise every
+  // direct caller shares the 'direct' bucket plus per-email/per-shop
+  // buckets, which cannot be rotated by header forgery.
+  if (process.env.TRUST_PROXY_HEADERS === 'true') {
+    const forwarded = request.headers.get('x-forwarded-for');
+    if (forwarded) return forwarded.split(',')[0].trim() || 'unknown';
+    return request.headers.get('x-real-ip') ?? 'unknown';
+  }
+  return 'direct';
+}
+
+/** Check several buckets at once; first failure wins. */
+export function checkRateLimits(
+  buckets: { key: string; limit: number; windowMs: number }[],
+): { ok: boolean; retryAfterSec: number } {
+  for (const b of buckets) {
+    const r = checkRateLimit(b.key, b.limit, b.windowMs);
+    if (!r.ok) return r;
+  }
+  return { ok: true, retryAfterSec: 0 };
 }

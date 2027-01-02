@@ -18,6 +18,41 @@ export function isDbConfigured(): boolean {
   return Boolean(process.env.DATABASE_URL);
 }
 
+/**
+ * Demo mode is a local preview only. In production a missing DATABASE_URL
+ * is a misconfiguration and must fail closed (middleware 503, no demo
+ * admin, no mock shops) instead of opening the app to anyone.
+ */
+export function demoModeAllowed(): boolean {
+  return !isDbConfigured() && process.env.NODE_ENV !== 'production';
+}
+
+export function productionDbMissing(): boolean {
+  return !isDbConfigured() && process.env.NODE_ENV === 'production';
+}
+
+/**
+ * TLS config for pg. PG_SSL=require|verify-full verifies the server
+ * certificate by default (rejectUnauthorized: true). Set PG_SSL_CA to the
+ * provider CA PEM (literal \n allowed) for private/self-signed CAs.
+ * PG_SSL_REJECT_UNAUTHORIZED=false is an explicit, documented insecure
+ * opt-out for providers whose cert chain cannot be verified — it is
+ * never the silent default anymore. PG_SSL=disable turns TLS off.
+ */
+export function pgSslConfig(): false | { rejectUnauthorized: boolean; ca?: string } | undefined {
+  const mode = (process.env.PG_SSL ?? '').trim().toLowerCase();
+  if (!mode) return undefined; // honour sslmode in the connection string
+  if (mode === 'disable' || mode === 'off' || mode === 'false') return false;
+  if (mode === 'require' || mode === 'verify-ca' || mode === 'verify-full' || mode === 'true') {
+    const ca = process.env.PG_SSL_CA?.replace(/\\n/g, '\n');
+    return {
+      rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== 'false',
+      ...(ca ? { ca } : {}),
+    };
+  }
+  return undefined;
+}
+
 export function getPool(): Pool {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
@@ -26,12 +61,13 @@ export function getPool(): Pool {
   if (!global.__shweshopPgPool) {
     global.__shweshopPgPool = new Pool({
       connectionString,
-      max: Number(process.env.PG_POOL_MAX ?? 10),
+      max: (() => { const n = Number(process.env.PG_POOL_MAX ?? 10);
+        return Number.isFinite(n) && n >= 1 ? Math.min(50, Math.floor(n)) : 10; })(),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
-      // Managed Postgres (Neon/Railway/...) usually needs TLS; pg
-      // honours sslmode in the connection string. PG_SSL=require forces it.
-      ssl: process.env.PG_SSL === 'require' ? { rejectUnauthorized: false } : undefined,
+      // Managed Postgres usually needs TLS. PG_SSL=require now VERIFIES
+      // the certificate (see pgSslConfig); unset honours the URL sslmode.
+      ssl: pgSslConfig(),
     });
     global.__shweshopPgPool.on('error', (err) => {
       console.error('[db] idle pool client error', err);

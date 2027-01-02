@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { AuthError, requireShopMember } from "@/lib/auth/require";
+import { AuthError, requireShopOwner } from "@/lib/auth/require";
+import { checkRateLimits } from "@/lib/auth/rate-limit";
+import { readJsonOrNull } from "@/lib/http/request";
 import { isDbConfigured, query, queryOne } from "@/lib/db/postgres";
 import { validateBillingAmount } from "@/lib/pricing";
 import { paidConnections, paidSeats } from "@/lib/limits";
@@ -12,15 +14,16 @@ import { paidConnections, paidSeats } from "@/lib/limits";
  * is uploaded or stored: the transaction ID is matched against the receiving
  * account's own record during admin review.
  *
- * POST  member-only (requireShopMember); the claimed amount must exactly
+ * POST  OWNER-only (requireShopOwner); the claimed amount must exactly
  *       match pricing for the kind (plan total incl. paid extra
  *       connections/seats, one extra connection/seat, or AI top-up packs
  *       at 10,000 MMK per 500) or the claim is rejected with the expected
- *       amount before any pending request is created. Duplicate txn IDs are
- *       rejected across both billing_requests and payment_slips so one
- *       payment cannot be claimed twice (by the same shop or a different
- *       one). The cross-shop duplicate check is deliberate and returns only
- *       a yes/no, never the other shop's data.
+ *       amount before any pending request is created. Duplicate txn IDs
+ *       are blocked within the same shop (billing_requests + its slips);
+ *       another shop's pending claim does not block submission — admin
+ *       approval rejects the claim that is not the real payer, and an
+ *       approved txn can never be approved again. Pending claims expire
+ *       after 7 days.
  * GET   ?shopId=… — the shop's own requests, newest first, shop_id-filtered.
  * Demo mode (no DATABASE_URL): 503, nothing stored.
  */
@@ -44,14 +47,15 @@ interface BillingRequestRow {
   method: string; txn_id: string | null; sender_name: string | null;
   sender_phone: string | null; status: string;
   reviewed_by: string | null; reviewed_at: string | Date | null;
-  reject_reason: string | null; created_at: string | Date;
+  reject_reason: string | null; expires_at?: string | Date | null;
+  created_at: string | Date;
   [key: string]: unknown;
 }
 
 const REQUEST_COLUMNS =
-  "id, shop_id, kind, amount_mmk, method, txn_id, sender_name, sender_phone, status, reviewed_by, reviewed_at, reject_reason, created_at";
+  "id, shop_id, kind, amount_mmk, method, txn_id, sender_name, sender_phone, status, reviewed_by, reviewed_at, reject_reason, expires_at, created_at";
 
-async function requireMember(
+async function requireOwner(
   shopId: string,
 ): Promise<{ userId: string; email: string; role: string } | NextResponse> {
   if (!isDbConfigured()) {
@@ -61,7 +65,7 @@ async function requireMember(
     );
   }
   try {
-    const { user, role } = await requireShopMember(shopId);
+    const { user, role } = await requireShopOwner(shopId);
     return { userId: user.id, email: user.email, role };
   } catch (err) {
     if (err instanceof AuthError) {
@@ -71,28 +75,44 @@ async function requireMember(
   }
 }
 
-async function txnAlreadyClaimed(txnId: string): Promise<boolean> {
-  // A rejected request frees its txn ID for a corrected resubmission;
-  // pending/approved ones do not. Slips recorded through the order-payment
-  // flow share the same txn space. Exact match, case-insensitive.
+/** Pending claims expire after 7 days so a stale claim cannot block a
+ *  transaction ID forever. Lazy expiry on read/write paths. */
+async function expireStaleBillingRequests(shopId?: string): Promise<void> {
+  await query(
+    `UPDATE billing_requests SET status = 'expired'
+      WHERE status = 'pending'
+        AND COALESCE(expires_at, created_at + interval '7 days') <= now()
+        AND ($1::uuid IS NULL OR shop_id = $1)`,
+    [shopId ?? null],
+  ).catch(() => undefined);
+}
+
+async function txnAlreadyClaimed(
+  shopId: string, method: string, txnId: string,
+): Promise<boolean> {
+  // Scoped duplicate blocking: only THIS shop's pending/approved claim
+  // (or its own recorded slip) blocks resubmission. Another shop's
+  // pending claim with the same txn ID must not DoS this shop; the
+  // admin approval step rejects whichever claim is not the real payer
+  // (an approved claim anywhere blocks later approvals).
   const row = await queryOne<{ claimed: boolean }>(
     `SELECT (
        EXISTS (SELECT 1 FROM billing_requests
-                WHERE lower(txn_id) = lower($1)
+                WHERE shop_id = $1 AND method = $2
+                  AND lower(txn_id) = lower($3)
                   AND status IN ('pending', 'approved'))
        OR EXISTS (SELECT 1 FROM payment_slips
-                   WHERE lower(transaction_id) = lower($1))
+                   WHERE shop_id = $1 AND lower(transaction_id) = lower($3)
+                     AND COALESCE(status, '') <> 'rejected')
      ) AS claimed`,
-    [txnId],
+    [shopId, method, txnId],
   );
   return Boolean(row?.claimed);
 }
 
 export async function POST(request: NextRequest) {
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
+  const body = await readJsonOrNull(request, 16 * 1024);
+  if (!body) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
@@ -147,8 +167,17 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const member = await requireMember(shopId);
+  const member = await requireOwner(shopId);
   if (member instanceof NextResponse) return member;
+  const rate = checkRateLimits([
+    { key: `billing-submit:shop:${shopId}`, limit: 10, windowMs: 60 * 60 * 1000 },
+    { key: `billing-submit:user:${member.userId}`, limit: 20, windowMs: 60 * 60 * 1000 },
+  ]);
+  if (!rate.ok) {
+    return NextResponse.json({ error: "Too many payment submissions. Try again later." },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } });
+  }
+  await expireStaleBillingRequests(shopId);
 
   // Amount must match pricing exactly (see validateBillingAmount). Plan
   // kinds are priced on what the shop has paid for (extra connections /
@@ -181,7 +210,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (await txnAlreadyClaimed(txnId)) {
+  if (await txnAlreadyClaimed(shopId, method, txnId)) {
     return NextResponse.json(
       {
         error:
@@ -196,8 +225,8 @@ export async function POST(request: NextRequest) {
   try {
     data = await queryOne<BillingRequestRow>(
       `INSERT INTO billing_requests
-         (shop_id, kind, amount_mmk, method, txn_id, sender_name, sender_phone, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
+         (shop_id, kind, amount_mmk, method, txn_id, sender_name, sender_phone, status, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', now() + interval '7 days')
        RETURNING ${REQUEST_COLUMNS}`,
       [shopId, kind, amount, method, txnId, senderName, senderPhone],
     );
@@ -231,39 +260,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "shopId is required." }, { status: 400 });
   }
 
-  const member = await requireMember(shopId);
+  const member = await requireOwner(shopId);
   if (member instanceof NextResponse) return member;
 
-  // Amount must match pricing exactly (see validateBillingAmount). Plan
-  // kinds are priced on what the shop has paid for (extra connections /
-  // seats on the subscription), so fetch those before validating.
-  let subscription: { paid_connections: number | null; paid_seats: number | null } | null;
-  try {
-    subscription = await queryOne(
-      `SELECT paid_connections, paid_seats FROM shop_subscriptions WHERE shop_id = $1`,
-      [shopId],
-    );
-  } catch {
-    return NextResponse.json(
-      { error: "Could not verify the price for this payment. Please try again." },
-      { status: 500 },
-    );
-  }
-  const validation = validateBillingAmount(kind, amount, {
-    paidConnections: paidConnections(subscription),
-    paidSeats: paidSeats(subscription),
-    packs,
-  });
-  if (!validation.ok) {
-    return NextResponse.json(
-      {
-        error: validation.error,
-        expectedAmount: validation.expectation.expectedAmount,
-        kind,
-      },
-      { status: 422 },
-    );
-  }
+  await expireStaleBillingRequests(shopId);
 
   let data: BillingRequestRow[];
   try {

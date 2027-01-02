@@ -65,6 +65,28 @@ export function estimateCostMmk(inputTokens: number, outputTokens: number): numb
 
 type ChatMessage = { role: 'user' | 'assistant'; content: string };
 
+/** Provider call timeout (AI_PROVIDER_TIMEOUT_MS, default 20s, NaN-safe). */
+export function providerTimeoutMs(): number {
+  const n = Number(process.env.AI_PROVIDER_TIMEOUT_MS ?? 20_000);
+  return Number.isFinite(n) && n >= 1_000 ? Math.min(120_000, Math.floor(n)) : 20_000;
+}
+
+async function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} timed out after ${providerTimeoutMs()}ms`)),
+          providerTimeoutMs());
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function openAiCompatible(
   baseUrl: string, apiKey: string, model: string,
   system: string, messages: ChatMessage[], maxTokens: number,
@@ -85,6 +107,7 @@ async function openAiCompatible(
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({ model, messages: payloadMessages, temperature: 0.3, max_tokens: maxTokens }),
+    signal: AbortSignal.timeout(providerTimeoutMs()),
   });
   if (!res.ok) throw new Error(`provider HTTP ${res.status}`);
   const data: any = await res.json();
@@ -111,10 +134,12 @@ async function geminiText(
         : []),
     ],
   }));
-  const response: any = await ai.models.generateContent({
+  // SDK has no per-call abort here; race a timeout so a hung provider
+  // cannot hang the reply path (the upstream request may still finish).
+  const response: any = await withTimeout(ai.models.generateContent({
     model, contents: contents as any,
     config: { systemInstruction: system, temperature: 0.3, maxOutputTokens: maxTokens },
-  });
+  }), 'gemini');
   const text = response?.text ?? '';
   if (!text) return null;
   const inputTokens = Number(response?.usageMetadata?.promptTokenCount ?? 0);

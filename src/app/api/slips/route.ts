@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { AuthError } from '@/lib/auth/require';
 import { savePaymentSlip, setSlipStatus } from '@/lib/data/slips';
 import type { PaymentSlip } from '@/types';
+import { checkRateLimits } from '@/lib/auth/rate-limit';
+import { readJsonOrNull } from '@/lib/http/request';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -15,12 +17,19 @@ function fail(err: unknown) {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json().catch(() => ({}))) as {
+    const body = ((await readJsonOrNull(request, 64 * 1024)) ?? {}) as {
       slip?: Omit<PaymentSlip, 'id' | 'createdAt'>;
       extracted?: Record<string, unknown>;
     };
     if (!body.slip?.shopId) {
       return NextResponse.json({ error: 'A slip with shopId is required.' }, { status: 400 });
+    }
+    const rate = checkRateLimits([
+      { key: `slip-save:shop:${body.slip.shopId}`, limit: 120, windowMs: 60 * 60 * 1000 },
+    ]);
+    if (!rate.ok) {
+      return NextResponse.json({ error: 'Too many slip submissions. Try again later.' },
+        { status: 429, headers: { 'Retry-After': String(rate.retryAfterSec) } });
     }
     return NextResponse.json(
       { slip: await savePaymentSlip(body.slip, body.extracted) },
@@ -31,7 +40,7 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const body = (await request.json().catch(() => ({}))) as {
+    const body = ((await readJsonOrNull(request, 16 * 1024)) ?? {}) as {
       slipId?: string; status?: PaymentSlip['status']; shopId?: string;
     };
     if (!body.slipId || !body.status

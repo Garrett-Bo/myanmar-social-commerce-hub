@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readJsonOrNull } from '@/lib/http/request';
 import { isDbConfigured } from '@/lib/db/postgres';
 import { AuthError } from '@/lib/auth/require';
 import {
@@ -42,7 +43,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   if (!isDbConfigured()) return NextResponse.json({ demo: true, ok: true });
   try {
-    const body = (await request.json().catch(() => ({}))) as {
+    const body = ((await readJsonOrNull(request, 64 * 1024)) ?? {}) as {
       action?: string; conversationId?: string; paused?: boolean;
       conversation?: Conversation; text?: string;
     };
