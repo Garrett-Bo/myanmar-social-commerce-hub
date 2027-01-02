@@ -1,8 +1,9 @@
 import { Product } from '@/types';
 
 /**
- * Google Sheets 2-Way Sync Engine
- * Allows Myanmar sellers to manage products and stock counts directly via Google Sheets.
+ * CSV import/export helpers for catalog data.
+ * There is no Google Sheets API connection and no live sync: sellers export
+ * a CSV, edit it in Sheets/Excel, and import it back manually.
  */
 
 export interface SheetRow {
