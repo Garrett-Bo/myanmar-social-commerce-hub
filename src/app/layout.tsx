@@ -3,6 +3,7 @@ import './globals.css';
 import { Providers } from '@/components/providers';
 import { Navbar } from '@/components/navbar';
 import { BottomNav } from '@/components/bottom-nav';
+import { PwaInstall } from '@/components/pwa-install';
 
 export const metadata: Metadata = {
   title: 'ShweShop AI | Inbox, Orders & Slips',
@@ -10,8 +11,11 @@ export const metadata: Metadata = {
   manifest: '/manifest.webmanifest',
   appleWebApp: { capable: true, title: 'ShweShop', statusBarStyle: 'default' },
   icons: {
-    icon: [{ url: '/icons/icon.svg', type: 'image/svg+xml' }],
-    apple: [{ url: '/icons/icon.svg' }],
+    icon: [
+      { url: '/icons/icon-192.svg', sizes: '192x192', type: 'image/svg+xml' },
+      { url: '/icons/icon-512.svg', sizes: '512x512', type: 'image/svg+xml' },
+    ],
+    apple: [{ url: '/icons/icon-192.svg' }],
   },
 };
 
@@ -39,6 +43,7 @@ export default function RootLayout({
             {children}
           </main>
           <BottomNav />
+          <PwaInstall />
         </Providers>
       </body>
     </html>

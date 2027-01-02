@@ -26,7 +26,7 @@ export type AiUsageRow = {
 };
 
 /** Statuses that count as earned revenue. Everything else is pipeline. */
-export const REVENUE_STATUSES = ["confirmed", "shipped"] as const;
+export const REVENUE_STATUSES = ["confirmed", "shipped", "delivered"] as const;
 
 export function toNumber(value: number | string | null | undefined): number {
   const n = typeof value === "string" ? Number(value) : value;

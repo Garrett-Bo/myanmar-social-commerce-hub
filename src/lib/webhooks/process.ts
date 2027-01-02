@@ -11,6 +11,7 @@ import type { PlatformType, Shop } from '@/types';
 import { logReplyUsage } from '@/lib/ai/usage';
 import { aiBlockHoldingReply, releaseAiReservation, reserveAiReply } from '@/lib/ai/allowance';
 import { tryRuleReply } from '@/lib/ai/rule-reply';
+import { sendPushToShop } from '@/lib/push';
 
 /**
  * Inbound webhook processing (server-only).
@@ -135,16 +136,24 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     [conv.id, shop.id],
   );
 
+  // Push wake-up (27): empty payload, no customer content leaves via the
+  // push service. No-op when VAPID is not configured.
+  void sendPushToShop(shop.id).catch(() => undefined);
+
   // Human takeover: inbound is stored above; AI stays silent until resumed.
   if (conv.ai_paused || conv.ai_status !== 'auto') {
     await bumpUnread();
+    // Triage (21): a human-takeover thread with new inbound needs a human.
+    await query(
+      'UPDATE conversations SET needs_human = true WHERE id = $1 AND shop_id = $2',
+      [conv.id, shop.id]).catch(() => undefined);
     return null;
   }
   const productRows = await query<ProductRow>(
     `SELECT id, shop_id, sku, name_mm, name_en, category, price_mmk, stock_quantity,
             image_url, is_available, variants, created_at, updated_at
        FROM products
-      WHERE shop_id = $1 AND is_available = true`,
+      WHERE shop_id = $1 AND is_available = true AND archived_at IS NULL`,
     [shop.id],
   );
   const products = productRows.map(rowToProduct);

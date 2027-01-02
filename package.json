@@ -8,13 +8,16 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "tsx scripts/verify_m1_persistence.ts && tsx scripts/verify_m2_nlp_logistics.ts && tsx scripts/verify_m3_channels.ts && tsx scripts/verify_m4_sales_closing.ts && tsx scripts/adversarial_zero_chat_probe.ts && tsx tests/challenge_m2_townships.ts && tsx tests/challenge_m3_adversarial.ts && tsx tests/adversarial_m4_reviewer_probe.ts && tsx tests/tier4_real_workloads.ts && tsx tests/tier5_provider_quotas.ts",
+    "test": "npm run test:unit && tsx scripts/verify_m1_persistence.ts && tsx scripts/verify_m2_nlp_logistics.ts && tsx scripts/verify_m3_channels.ts && tsx scripts/verify_m4_sales_closing.ts && tsx scripts/adversarial_zero_chat_probe.ts && tsx tests/challenge_m2_townships.ts && tsx tests/challenge_m3_adversarial.ts && tsx tests/adversarial_m4_reviewer_probe.ts && tsx tests/tier4_real_workloads.ts && tsx tests/tier5_provider_quotas.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:seed": "tsx scripts/seed.ts",
     "db:migrate:status": "tsx scripts/migrate.ts --status",
     "db:backup": "bash scripts/backup-db.sh",
     "db:restore": "bash scripts/restore-db.sh",
-    "db:encrypt-secrets": "tsx scripts/encrypt-channel-secrets.ts"
+    "db:encrypt-secrets": "tsx scripts/encrypt-channel-secrets.ts",
+    "test:unit": "tsx --test tests/unit/enhancements.test.ts",
+    "test:integration": "node scripts/test-postgres-integration.mjs",
+    "icons": "node scripts/generate-pwa-icons.mjs"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
@@ -41,5 +44,8 @@
     "tailwindcss": "^4.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.3"
+  },
+  "engines": {
+    "node": ">=20.9.0"
   }
 }

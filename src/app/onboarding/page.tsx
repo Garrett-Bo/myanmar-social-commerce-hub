@@ -3,10 +3,11 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/auth-context';
+import { OnboardingChecklist } from '@/components/onboarding-checklist';
 
 /** First-shop onboarding: signed-in user with no shop creates one and becomes owner. */
 export default function OnboardingPage() {
-  const { createNewShop, userEmail, isDemo, needsOnboarding, isLoading } = useAuth();
+  const { createNewShop, userEmail, isDemo, needsOnboarding, isLoading, currentShop } = useAuth();
   const router = useRouter();
   const [name, setName] = useState('');
   const [kpayNumber, setKpayNumber] = useState('');
@@ -19,7 +20,7 @@ export default function OnboardingPage() {
     setBusy(true); setError('');
     try {
       await createNewShop(name.trim(), userEmail ?? '', kpayNumber || undefined, kpayName || undefined);
-      router.push('/');
+      router.push('/onboarding');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create your shop. Try again.');
     } finally {
@@ -30,7 +31,13 @@ export default function OnboardingPage() {
   if (isLoading) return <main className="p-8 text-sm text-slate-500">Loading…</main>;
   if (isDemo) return <main className="p-8 text-sm text-slate-500">Demo mode: set DATABASE_URL to enable real shops. See docs/OWN_AUTH_SETUP.md.</main>;
   if (!userEmail) return <main className="p-8 text-sm text-slate-500">Please sign in first at <a className="underline" href="/login">/login</a>.</main>;
-  if (!needsOnboarding) return <main className="p-8 text-sm text-slate-500">You already have a shop. <a className="underline" href="/">Go to inbox</a>.</main>;
+  if (!needsOnboarding) return (
+    <main className="mx-auto w-full max-w-2xl p-4 sm:p-8 space-y-4 overflow-y-auto">
+      <h1 className="text-xl font-bold text-slate-900">Finish setting up {currentShop?.name || 'your shop'}</h1>
+      <OnboardingChecklist shopId={currentShop?.id ?? ''} />
+      <a className="inline-flex min-h-11 items-center rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white" href="/">Go to inbox</a>
+    </main>
+  );
 
   return (
     <main className="mx-auto max-w-md p-8">

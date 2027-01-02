@@ -15,6 +15,7 @@ import { UsageMeter } from '@/components/usage-meter';
 import { DeliveryFees } from '@/components/delivery-fees';
 import ChannelConnections from '@/components/channel-connections';
 import { TeamInvites } from '@/components/team-invites';
+import { OnboardingChecklist } from '@/components/onboarding-checklist';
 import Link from 'next/link';
 
 export default function SettingsPage() {
@@ -84,6 +85,7 @@ export default function SettingsPage() {
           )}
         </div>
 
+        {!isDemo && currentShop?.id && <OnboardingChecklist shopId={currentShop.id} />}
         <UsageMeter used={aiUsage.used} total={aiUsage.total} demo={aiUsage.demo} />
         <div className="flex flex-wrap gap-2 text-xs font-semibold">
           <Link href="/billing" className="min-h-11 inline-flex items-center rounded-lg bg-slate-900 px-4 text-white">Billing</Link>
