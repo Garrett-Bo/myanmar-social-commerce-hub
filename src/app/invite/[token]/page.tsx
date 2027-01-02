@@ -31,7 +31,7 @@ interface InvitePreview {
 export default function InvitePage() {
   const params = useParams<{ token: string }>();
   const token = typeof params?.token === "string" ? params.token : "";
-  const { isDemo, userEmail } = useAuth();
+  const { isDemo, userEmail, refreshShops } = useAuth();
 
   const [preview, setPreview] = useState<InvitePreview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -90,6 +90,7 @@ export default function InvitePage() {
         setError(json.error ?? "Could not accept the invitation.");
         return;
       }
+      await refreshShops();
       setAccepted(true);
     } catch {
       setError("Network error. Check your connection and try again.");
@@ -121,7 +122,7 @@ export default function InvitePage() {
               You joined {preview?.shopName ?? "the shop"} as {preview?.role ?? "staff"}.
             </p>
             <Link
-              href="/dashboard"
+              href="/"
               className="mt-4 block rounded-lg bg-amber-500 px-4 py-2.5 text-center text-sm font-bold text-slate-950 transition hover:bg-amber-400"
             >
               Open ShweShop
@@ -178,6 +179,13 @@ export default function InvitePage() {
                   <LogIn className="h-4 w-4" aria-hidden />
                   Sign in to accept
                 </Link>
+                <p className="mt-3 text-sm text-slate-600">
+                  No account yet?{" "}
+                  <Link href="/register" className="font-semibold underline">
+                    Register with {preview.email}
+                  </Link>{" "}
+                  first, then reopen this invite link.
+                </p>
               </>
             ) : !emailMatches ? (
               <p className="mt-4 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">

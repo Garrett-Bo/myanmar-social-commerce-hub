@@ -462,7 +462,7 @@ CREATE TABLE IF NOT EXISTS billing_requests (
     shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
     kind TEXT NOT NULL CHECK (kind IN ('monthly', 'annual', 'ai_topup', 'extra_connection', 'extra_seat')),
     amount_mmk INTEGER NOT NULL CHECK (amount_mmk > 0),
-    method TEXT NOT NULL CHECK (method IN ('kpay', 'wavepay')),
+    method TEXT NOT NULL CHECK (method IN ('kpay', 'wavepay', 'ayapay', 'bank', 'other')),
     txn_id TEXT,
     sender_name TEXT,
     sender_phone TEXT,
@@ -478,5 +478,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS billing_requests_txn_unique_idx
     WHERE txn_id IS NOT NULL AND txn_id <> '' AND status IN ('pending', 'approved');
 CREATE INDEX IF NOT EXISTS billing_requests_shop_status_idx
     ON billing_requests (shop_id, status, created_at DESC);
+-- 009: widen billing_requests.method for ayapay/bank/other (idempotent;
+-- CREATE TABLE IF NOT EXISTS above does not alter an existing table).
+ALTER TABLE billing_requests DROP CONSTRAINT IF EXISTS billing_requests_method_check;
+ALTER TABLE billing_requests ADD CONSTRAINT billing_requests_method_check
+    CHECK (method IN ('kpay', 'wavepay', 'ayapay', 'bank', 'other'));
 CREATE INDEX IF NOT EXISTS billing_requests_pending_idx
     ON billing_requests (created_at) WHERE status = 'pending';

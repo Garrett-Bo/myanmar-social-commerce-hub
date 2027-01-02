@@ -29,7 +29,7 @@ export function getPool(): Pool {
       max: Number(process.env.PG_POOL_MAX ?? 10),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
-      // Managed Postgres (Neon/Supabase/Railway...) usually needs TLS; pg
+      // Managed Postgres (Neon/Railway/...) usually needs TLS; pg
       // honours sslmode in the connection string. PG_SSL=require forces it.
       ssl: process.env.PG_SSL === 'require' ? { rejectUnauthorized: false } : undefined,
     });

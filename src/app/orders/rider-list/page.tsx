@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Printer, ArrowLeft } from 'lucide-react';
 import { useAuth } from '@/context/auth-context';
-import { listOrders } from '@/lib/data/orders';
+import { apiJson } from '@/lib/client-api';
 import type { Order } from '@/types';
 
 /** Printable rider list: confirmed/shipped orders grouped by township.
@@ -19,7 +19,7 @@ export default function RiderListPage() {
   useEffect(() => {
     async function load() {
       setLoading(true); setError('');
-      try { setOrders(await listOrders(currentShop.id)); }
+      try { const { orders } = await apiJson<{ orders: Order[] }>(`/api/orders?shopId=${encodeURIComponent(currentShop.id)}`); setOrders(orders); }
       catch (err) { setError(err instanceof Error ? err.message : 'Failed to load orders'); }
       finally { setLoading(false); }
     }

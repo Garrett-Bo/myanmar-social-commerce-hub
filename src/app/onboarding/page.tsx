@@ -28,7 +28,7 @@ export default function OnboardingPage() {
   }
 
   if (isLoading) return <main className="p-8 text-sm text-slate-500">Loading…</main>;
-  if (isDemo) return <main className="p-8 text-sm text-slate-500">Demo mode: set Supabase env vars to enable real shops. See docs/SUPABASE_SETUP.md.</main>;
+  if (isDemo) return <main className="p-8 text-sm text-slate-500">Demo mode: set DATABASE_URL to enable real shops. See docs/OWN_AUTH_SETUP.md.</main>;
   if (!userEmail) return <main className="p-8 text-sm text-slate-500">Please sign in first at <a className="underline" href="/login">/login</a>.</main>;
   if (!needsOnboarding) return <main className="p-8 text-sm text-slate-500">You already have a shop. <a className="underline" href="/">Go to inbox</a>.</main>;
 

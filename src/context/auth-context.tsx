@@ -3,30 +3,33 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { Shop } from '@/types';
 import { db, MOCK_SHOPS } from '@/lib/db';
-import { createClient } from '@/lib/supabase/client';
+import { apiPatch, apiPost } from '@/lib/client-api';
 
 /**
- * Phase 2 tenancy.
- * - Supabase env configured: real mode. Session user -> shop_members -> shops.
- *   Current shop is always one of the user's member shops. localStorage only
- *   remembers which member shop was selected; it never grants access.
- * - Env not configured: demo mode with mock shops, clearly labelled via isDemo.
+ * Own-auth tenancy (email + password, cookie session).
+ * - Real mode (DATABASE_URL set on the server): GET /api/auth/me returns the
+ *   signed-in user and only their member shops. Current shop is always one
+ *   of those; localStorage only remembers which was selected, never grants
+ *   access. Every data API re-checks membership server-side.
+ * - Demo mode (server reports demo: true): mock shops, labelled via isDemo.
  */
 
-export const isSupabaseConfigured = Boolean(
-  process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-);
+export interface AuthUser { id: string; email: string; isAdmin?: boolean }
 
 interface AuthContextType {
+  user: AuthUser | null;
+  userEmail: string | null;
   currentShop: Shop; // placeholder with id '' when signed in with no shop yet (see needsOnboarding)
   availableShops: Shop[];
+  shops: Shop[]; // alias of availableShops
   switchShop: (shopId: string) => void;
   createNewShop: (name: string, email: string, kpayNumber?: string, kpayName?: string) => Promise<Shop>;
   updateCurrentShop: (updates: Partial<Shop>) => Promise<void>;
   isLoading: boolean;
   isDemo: boolean;
-  userEmail: string | null;
   needsOnboarding: boolean;
+  login: (email: string, password: string) => Promise<void>;
+  register: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshShops: () => Promise<void>;
 }
@@ -36,77 +39,72 @@ const NO_SHOP: Shop = { id: '', name: 'No shop yet', ownerEmail: '' };
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 type ShopRow = {
-  id: string; name: string; owner_email: string;
-  telegram_chat_id?: string | null; google_sheet_id?: string | null;
-  kpay_number?: string | null; kpay_name?: string | null;
-  wave_number?: string | null; wave_name?: string | null;
-  created_at?: string; updated_at?: string;
+  id: string; name: string; owner_email?: string; ownerEmail?: string;
+  telegram_chat_id?: string | null; telegramChatId?: string;
+  google_sheet_id?: string | null; googleSheetId?: string;
+  kpay_number?: string | null; kpayNumber?: string;
+  kpay_name?: string | null; kpayName?: string;
+  wave_number?: string | null; waveNumber?: string;
+  wave_name?: string | null; waveName?: string;
+  created_at?: string; createdAt?: string; updated_at?: string; updatedAt?: string;
 };
 
 function rowToShop(r: ShopRow): Shop {
   return {
-    id: r.id, name: r.name, ownerEmail: r.owner_email,
-    telegramChatId: r.telegram_chat_id ?? undefined,
-    googleSheetId: r.google_sheet_id ?? undefined,
-    kpayNumber: r.kpay_number ?? undefined, kpayName: r.kpay_name ?? undefined,
-    waveNumber: r.wave_number ?? undefined, waveName: r.wave_name ?? undefined,
-    createdAt: r.created_at, updatedAt: r.updated_at,
+    id: r.id, name: r.name, ownerEmail: r.owner_email ?? r.ownerEmail ?? '',
+    telegramChatId: r.telegram_chat_id ?? r.telegramChatId ?? undefined,
+    googleSheetId: r.google_sheet_id ?? r.googleSheetId ?? undefined,
+    kpayNumber: r.kpay_number ?? r.kpayNumber ?? undefined,
+    kpayName: r.kpay_name ?? r.kpayName ?? undefined,
+    waveNumber: r.wave_number ?? r.waveNumber ?? undefined,
+    waveName: r.wave_name ?? r.waveName ?? undefined,
+    createdAt: r.created_at ?? r.createdAt, updatedAt: r.updated_at ?? r.updatedAt,
   };
 }
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [currentShop, setCurrentShop] = useState<Shop>(isSupabaseConfigured ? NO_SHOP : MOCK_SHOPS[0]);
-  const [availableShops, setAvailableShops] = useState<Shop[]>(isSupabaseConfigured ? [] : MOCK_SHOPS);
-  const [isLoading, setIsLoading] = useState(true);
-  const [userEmail, setUserEmail] = useState<string | null>(null);
+function pickCurrent(shops: Shop[]): Shop {
+  const saved = typeof window !== 'undefined'
+    ? localStorage.getItem('shweshop_active_shop_id') : null;
+  // Saved id is honoured only if it is still a member/demo shop.
+  return shops.find((s) => s.id === saved) ?? shops[0] ?? NO_SHOP;
+}
 
-  const loadReal = useCallback(async () => {
-    const supabase = createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    setUserEmail(user?.email ?? null);
-    if (!user) {
-      setAvailableShops([]); setCurrentShop(NO_SHOP); setIsLoading(false);
-      return;
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [currentShop, setCurrentShop] = useState<Shop>(NO_SHOP);
+  const [availableShops, setAvailableShops] = useState<Shop[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isDemo, setIsDemo] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/me');
+      const json = (await res.json().catch(() => ({}))) as {
+        user?: AuthUser | null; shops?: ShopRow[]; demo?: boolean;
+      };
+      if (json.demo) {
+        // Demo mode (no DATABASE_URL): mock shops, clearly labelled.
+        const shops = await db.getShops().catch(() => MOCK_SHOPS);
+        setIsDemo(true); setUser(null);
+        setAvailableShops(shops); setCurrentShop(pickCurrent(shops));
+        return;
+      }
+      setIsDemo(false);
+      if (!res.ok || !json.user) {
+        setUser(null); setAvailableShops([]); setCurrentShop(NO_SHOP);
+        return;
+      }
+      const shops = (json.shops ?? []).map(rowToShop);
+      setUser(json.user);
+      setAvailableShops(shops); setCurrentShop(pickCurrent(shops));
+    } catch {
+      setUser(null); setAvailableShops([]); setCurrentShop(NO_SHOP);
+    } finally {
+      setIsLoading(false);
     }
-    const { data, error } = await supabase
-      .from('shop_members')
-      .select('role, shops (*)')
-      .eq('user_id', user.id);
-    if (error) {
-      console.error('Failed to load shop memberships', error);
-      setAvailableShops([]); setCurrentShop(NO_SHOP); setIsLoading(false);
-      return;
-    }
-    const shops = (data ?? [])
-      .map((m: { shops: ShopRow | ShopRow[] | null }) =>
-        Array.isArray(m.shops) ? m.shops[0] : m.shops)
-      .filter(Boolean)
-      .map((r) => rowToShop(r as ShopRow));
-    setAvailableShops(shops);
-    const saved = typeof window !== 'undefined'
-      ? localStorage.getItem('shweshop_active_shop_id') : null;
-    // Saved id is honoured only if it is still a member shop.
-    setCurrentShop(shops.find((s) => s.id === saved) ?? shops[0] ?? NO_SHOP);
-    setIsLoading(false);
   }, []);
 
-  useEffect(() => {
-    if (isSupabaseConfigured) {
-      loadReal();
-      const supabase = createClient();
-      const { data: sub } = supabase.auth.onAuthStateChange(() => loadReal());
-      return () => sub.subscription.unsubscribe();
-    }
-    // Demo mode (no Supabase env): mock shops, as before.
-    (async () => {
-      const shops = await db.getShops();
-      setAvailableShops(shops);
-      const saved = localStorage.getItem('shweshop_active_shop_id');
-      const found = shops.find((s) => s.id === saved);
-      if (found) setCurrentShop(found);
-      setIsLoading(false);
-    })();
-  }, [loadReal]);
+  useEffect(() => { void load(); }, [load]);
 
   const switchShop = (shopId: string) => {
     const target = availableShops.find((s) => s.id === shopId);
@@ -115,38 +113,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem('shweshop_active_shop_id', shopId);
   };
 
+  const adoptShop = (shop: Shop) => {
+    setAvailableShops((prev) => [...prev.filter((s) => s.id !== shop.id), shop]);
+    setCurrentShop(shop);
+    localStorage.setItem('shweshop_active_shop_id', shop.id);
+  };
+
   const createNewShop = async (
     name: string, email: string, kpayNumber?: string, kpayName?: string
   ): Promise<Shop> => {
-    if (!isSupabaseConfigured) {
+    if (isDemo) {
       const newShop = await db.createShop({ name, ownerEmail: email, kpayNumber, kpayName });
-      setAvailableShops((prev) => [...prev, newShop]);
-      setCurrentShop(newShop);
-      localStorage.setItem('shweshop_active_shop_id', newShop.id);
+      adoptShop(newShop);
       return newShop;
     }
-    const supabase = createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user?.email) throw new Error('Sign in first, then create your shop.');
-    const { data: shop, error } = await supabase
-      .from('shops')
-      .insert({ name, owner_email: user.email, kpay_number: kpayNumber, kpay_name: kpayName })
-      .select('*').single();
-    if (error) throw new Error(error.message);
-    const { error: memberError } = await supabase
-      .from('shop_members')
-      .insert({ user_id: user.id, shop_id: shop.id, role: 'owner' });
-    if (memberError) throw new Error(memberError.message);
-    const created = rowToShop(shop as ShopRow);
-    setAvailableShops((prev) => [...prev, created]);
-    setCurrentShop(created);
-    localStorage.setItem('shweshop_active_shop_id', created.id);
+    const { shop } = await apiPost<{ shop: ShopRow }>('/api/shops', { name, kpayNumber, kpayName });
+    const created = rowToShop(shop);
+    adoptShop(created);
     return created;
   };
 
   const updateCurrentShop = async (updates: Partial<Shop>) => {
     if (!currentShop.id) return;
-    if (!isSupabaseConfigured) {
+    if (isDemo) {
       const updated = await db.updateShop(currentShop.id, updates);
       if (updated) {
         setCurrentShop(updated);
@@ -154,36 +143,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       return;
     }
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from('shops')
-      .update({
-        name: updates.name,
-        telegram_chat_id: updates.telegramChatId,
-        google_sheet_id: updates.googleSheetId,
-        kpay_number: updates.kpayNumber, kpay_name: updates.kpayName,
-        wave_number: updates.waveNumber, wave_name: updates.waveName,
-      })
-      .eq('id', currentShop.id)
-      .select('*').single();
-    if (error) throw new Error(error.message);
-    const updated = rowToShop(data as ShopRow);
+    const { shop } = await apiPatch<{ shop: ShopRow }>('/api/shops', {
+      shopId: currentShop.id, updates,
+    });
+    const updated = rowToShop(shop);
     setCurrentShop(updated);
     setAvailableShops((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
   };
 
+  const login = async (email: string, password: string) => {
+    await apiPost('/api/auth/login', { email, password });
+    await load();
+  };
+
+  const register = async (email: string, password: string) => {
+    await apiPost('/api/auth/register', { email, password });
+    await load();
+  };
+
   const signOut = async () => {
-    if (isSupabaseConfigured) await createClient().auth.signOut();
-    setUserEmail(null); setAvailableShops([]); setCurrentShop(NO_SHOP);
+    await apiPost('/api/auth/logout', {}).catch(() => undefined);
     localStorage.removeItem('shweshop_active_shop_id');
+    setUser(null); setAvailableShops([]); setCurrentShop(NO_SHOP);
+    await load(); // demo mode re-enters labelled demo; real mode stays signed out
   };
 
   return (
     <AuthContext.Provider value={{
-      currentShop, availableShops, switchShop, createNewShop, updateCurrentShop,
-      isLoading, isDemo: !isSupabaseConfigured, userEmail,
-      needsOnboarding: isSupabaseConfigured && !isLoading && Boolean(userEmail) && availableShops.length === 0,
-      signOut, refreshShops: loadReal,
+      user, userEmail: user?.email ?? null,
+      currentShop, availableShops, shops: availableShops,
+      switchShop, createNewShop, updateCurrentShop,
+      isLoading, isDemo,
+      needsOnboarding: !isDemo && !isLoading && Boolean(user) && availableShops.length === 0,
+      login, register, signOut, refreshShops: load,
     }}>
       {children}
     </AuthContext.Provider>

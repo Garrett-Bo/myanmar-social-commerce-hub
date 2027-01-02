@@ -98,9 +98,9 @@ export interface StoredDatabase {
 }
 
 function getNodeFs() {
-  // Phase 4: JSON file store is DEMO ONLY. In real mode (Supabase env set)
-  // production paths use Supabase; never read/write data/db.json.
-  if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) return null;
+  // JSON file store is DEMO ONLY. In real mode (DATABASE_URL set) production
+  // paths use Postgres via the data layer; never read/write data/db.json.
+  if (process.env.DATABASE_URL) return null;
   if (typeof window !== 'undefined') return null;
   try {
     const fs = eval('require')('fs');

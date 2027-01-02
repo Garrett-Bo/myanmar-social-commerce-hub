@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/context/auth-context';
-import { listProducts, createProduct, adjustProductStock, deleteProduct } from '@/lib/data/products';
+import { apiJson, apiPatch, apiPost } from '@/lib/client-api';
 import { Product } from '@/types';
 import { exportProductsToCsv, parseGoogleSheetCsv } from '@/lib/google-sheets';
 import { toBurmeseNumerals } from '@/lib/burmese-converter';
@@ -44,7 +44,8 @@ export default function CatalogPage() {
     async function loadProducts() {
       setIsLoading(true); setLoadError(null);
       try {
-        setProducts(await listProducts(currentShop.id));
+        const { products } = await apiJson<{ products: Product[] }>(`/api/products?shopId=${encodeURIComponent(currentShop.id)}`);
+        setProducts(products);
       } catch (err) {
         setLoadError(err instanceof Error ? err.message : 'Failed to load products');
       } finally { setIsLoading(false); }
@@ -80,7 +81,7 @@ export default function CatalogPage() {
     };
 
     try {
-      const prod = await createProduct(input);
+      const { product: prod } = await apiPost<{ product: Product }>('/api/products', { product: input });
       setProducts([prod, ...products]);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to create product');
@@ -93,7 +94,7 @@ export default function CatalogPage() {
   };
 
   const handleQuickStockUpdate = async (id: string, delta: number) => {
-    try { await adjustProductStock(currentShop.id, id, delta); } catch (err) { setLoadError(err instanceof Error ? err.message : 'Failed to update stock'); return; }
+    try { await apiPatch('/api/products', { shopId: currentShop.id, productId: id, delta }); } catch (err) { setLoadError(err instanceof Error ? err.message : 'Failed to update stock'); return; }
     setProducts((prev) =>
       prev.map((p) => {
         if (p.id === id) {
@@ -124,7 +125,7 @@ export default function CatalogPage() {
   return (
     <div className="flex-1 bg-slate-50 p-4 sm:p-6 lg:p-8 overflow-y-auto">
       <div className="max-w-7xl mx-auto space-y-6">
-        {isDemo && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">Demo mode — sample catalog. Configure Supabase to use your real products.</p>}
+        {isDemo && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">Demo mode — sample catalog. Set DATABASE_URL (docs/OWN_AUTH_SETUP.md) to use your real products.</p>}
         {isLoading && <p className="text-xs text-slate-500">Loading products…</p>}
         {loadError && <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">{loadError}</p>}
         {!isLoading && !loadError && products.length === 0 && <p className="text-xs text-slate-500">No products yet. Add your first product.</p>}

@@ -1,11 +1,11 @@
 'use client';
 import React, { useEffect, useState } from 'react';
 import { Truck, Plus, Search } from 'lucide-react';
-import { listDeliveryFees, upsertDeliveryFee, seedDeliveryFees } from '@/lib/data/delivery';
+import { apiJson, apiPost } from '@/lib/client-api';
 import type { DeliveryFee } from '@/types';
 
 /** Per-shop township delivery fee matrix. Real mode reads/writes
- *  delivery_fees (migration 007); demo mode shows the built-in matrix,
+ *  delivery_fees via /api/delivery-fees; demo mode shows the built-in matrix,
  *  labelled, with local-only edits. */
 export function DeliveryFees({ shopId }: { shopId: string }) {
   const [fees, setFees] = useState<DeliveryFee[]>([]);
@@ -19,7 +19,7 @@ export function DeliveryFees({ shopId }: { shopId: string }) {
   async function load() {
     if (!shopId) return;
     try {
-      const r = await listDeliveryFees(shopId);
+      const r = await apiJson<{ fees: DeliveryFee[]; demo: boolean }>(`/api/delivery-fees?shopId=${encodeURIComponent(shopId)}`);
       setFees(r.fees); setDemo(r.demo); setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load delivery fees');
@@ -33,7 +33,7 @@ export function DeliveryFees({ shopId }: { shopId: string }) {
   async function save(fee: DeliveryFee) {
     setSavingId(fee.id); setError(''); setNote('');
     try {
-      const saved = await upsertDeliveryFee(fee);
+      const { fee: saved } = await apiPost<{ fee: DeliveryFee }>('/api/delivery-fees', { fee });
       patch(fee.id, saved);
       setNote(demo ? 'Demo mode: change kept on this screen only.' : `Saved ${fee.township}.`);
     } catch (err) {
@@ -42,7 +42,7 @@ export function DeliveryFees({ shopId }: { shopId: string }) {
   }
   async function seed() {
     setError(''); setNote('');
-    try { await seedDeliveryFees(shopId); await load(); setNote('Default township fees added. Edit any row to match your rider rates.'); }
+    try { await apiPost('/api/delivery-fees', { action: 'seed', shopId }); await load(); setNote('Default township fees added. Edit any row to match your rider rates.'); }
     catch (err) { setError(err instanceof Error ? err.message : 'Failed to seed'); }
   }
   function addRow() {

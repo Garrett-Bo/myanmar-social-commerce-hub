@@ -115,7 +115,7 @@ export interface Order {
  * EPHEMERAL CHANNEL TYPES (Zero-Chat Storage Architecture)
  * The types below represent live conversation threads and message payloads fetched
  * on-demand from Facebook Graph API / TikTok API or processed in-memory.
- * Phase 4: persisted in Supabase conversations/messages (migration 005) in real mode.
+ * Persisted in Postgres conversations/messages in real mode; ephemeral in demo.
  */
 
 export interface Message {

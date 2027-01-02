@@ -1,10 +1,8 @@
-# Own auth + own Postgres (refactor slice 1: core)
+# Own auth + own Postgres — how it works
 
 Replaces Supabase Auth/RLS/PostgREST with email+password auth and direct
-Postgres access. **Slice 1 is core only**: the new modules, auth API routes,
-schema and seed exist, but existing data-layer call sites still import
-`@supabase/*` and will be converted in slices 2-3. Until then the app will
-not build with the Supabase packages removed — that is expected mid-refactor.
+Postgres access. Setup steps and the manual checklist live in
+[OWN_AUTH_SETUP.md](OWN_AUTH_SETUP.md); this file is the design note.
 
 ## Environment
 
@@ -37,8 +35,7 @@ SMTP_FROM=
 ```
 
 Old `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` /
-`SUPABASE_SERVICE_ROLE_KEY` are no longer used by the core; `.env.example`
-still lists them until slice 3 cleans up the remaining call sites.
+`SUPABASE_SERVICE_ROLE_KEY` are no longer read anywhere; delete them.
 
 ## Setup
 
@@ -82,7 +79,7 @@ a live Supabase database — use a fresh Postgres.
   `{ user: null, shops: [], demo: true }`). Generic errors, basic in-memory
   rate limiting (per-process — move to Postgres/Redis for multi-instance).
 
-## Notes for slices 2-3
+## Notes
 
 - `shop_invitations` keeps its own `token_hash` (008 shape); new invite
   flows may instead use `auth_tokens` purpose `invite` — pick one and
