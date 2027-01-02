@@ -1,8 +1,8 @@
 /**
  * Pure aggregation helpers for seller + admin analytics.
  *
- * No Supabase, no React, no fetching in here: pages query rows and pass them
- * in, which keeps every number on screen traceable to a real row. The only
+ * No database, no React, no fetching in here: pages query rows (pg,
+ * shop_id-filtered, membership-checked) and pass them in, which keeps every number on screen traceable to a real row. The only
  * invented numbers in this file are the clearly labelled demo rows at the
  * bottom, used only when the app is in demo mode.
  */
@@ -12,17 +12,17 @@ export type OrderRow = {
   total_mmk: number | string | null;
   township: string | null;
   status: string | null;
-  created_at: string;
+  created_at: string | Date;
 };
 
 export type ConversationRow = {
   id: string;
-  created_at: string;
+  created_at: string | Date;
 };
 
 export type AiUsageRow = {
   cost_mmk: number | string | null;
-  created_at: string;
+  created_at: string | Date;
 };
 
 /** Statuses that count as earned revenue. Everything else is pipeline. */
@@ -216,7 +216,10 @@ export function dailySeries(
     byDate.set(date, point);
   }
   for (const order of orders) {
-    const point = byDate.get(order.created_at.slice(0, 10));
+    const day = order.created_at instanceof Date
+      ? order.created_at.toISOString().slice(0, 10)
+      : String(order.created_at).slice(0, 10);
+    const point = byDate.get(day);
     if (!point) continue;
     point.orders += 1;
     if (

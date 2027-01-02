@@ -1,5 +1,7 @@
-import { createAdminClient } from '@/lib/supabase/server';
-import { isSupabaseReal, logAiUsage } from '@/lib/admin';
+import 'server-only';
+
+import { isDbConfigured, queryOne } from '@/lib/db/postgres';
+import { logAiUsage } from '@/lib/admin';
 import type { AgentResponse } from '@/lib/gemini-agent';
 
 /**
@@ -9,22 +11,26 @@ import type { AgentResponse } from '@/lib/gemini-agent';
  * Counts only source='ai' events today (UTC day boundary; note for Bo).
  * All helpers fail open on metering errors except an explicit cap hit —
  * a broken usage query must not silence a shop, but a counted cap must hold.
+ * Callers (chat route, webhook processor) have already authorised the shop:
+ * session member / CHAT_API_KEY, or a signature-verified channel webhook.
  */
 export async function checkDailyAiCap(shopId: string): Promise<{ capped: boolean; used: number; cap: number }> {
   const fallbackCap = Number(process.env.AI_DAILY_CAP_DEFAULT ?? 100);
-  if (!isSupabaseReal || !shopId) return { capped: false, used: 0, cap: fallbackCap };
+  if (!isDbConfigured() || !shopId) return { capped: false, used: 0, cap: fallbackCap };
   try {
-    const db = createAdminClient();
-    const { data: shop } = await db.from('shops')
-      .select('ai_daily_reply_cap').eq('id', shopId).maybeSingle();
-    const cap = shop?.ai_daily_reply_cap ?? fallbackCap;
-    if (cap <= 0) return { capped: true, used: 0, cap };
     const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0);
-    const { count } = await db.from('ai_usage_events')
-      .select('id', { count: 'exact', head: true })
-      .eq('shop_id', shopId).eq('source', 'ai')
-      .gte('created_at', dayStart.toISOString());
-    const used = count ?? 0;
+    const row = await queryOne<{ cap: number | null; used: number }>(
+      `SELECT s.ai_daily_reply_cap AS cap,
+              (SELECT COUNT(*)::int FROM ai_usage_events u
+                WHERE u.shop_id = s.id AND u.source = 'ai'
+                  AND u.created_at >= $2) AS used
+         FROM shops s
+        WHERE s.id = $1`,
+      [shopId, dayStart],
+    );
+    const cap = row?.cap ?? fallbackCap;
+    if (cap <= 0) return { capped: true, used: 0, cap };
+    const used = row?.used ?? 0;
     return { capped: used >= cap, used, cap };
   } catch {
     return { capped: false, used: 0, cap: fallbackCap };

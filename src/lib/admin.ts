@@ -1,4 +1,7 @@
-import { createClient, createAdminClient } from '@/lib/supabase/server';
+import 'server-only';
+
+import { isDbConfigured, query } from '@/lib/db/postgres';
+import { requireAdmin as requireAdminUser } from '@/lib/auth/require';
 import { calculateMonthly, type Channel } from '@/lib/pricing';
 
 /** Admin access: ADMIN_EMAILS env, comma-separated. Server only. */
@@ -9,9 +12,8 @@ export function isAdminEmail(email: string | null | undefined): boolean {
   return list.includes(email.toLowerCase());
 }
 
-export const isSupabaseReal = Boolean(
-  process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
-);
+/** Real mode = DATABASE_URL set. */
+export const isDbReal = isDbConfigured();
 
 export interface AdminShopRow {
   id: string; name: string; ownerEmail: string; createdAt: string;
@@ -20,7 +22,7 @@ export interface AdminShopRow {
   monthlyTotal: number; currentPeriodEnd: string | null;
 }
 
-/** Demo rows so Bo can preview the admin UI before Supabase setup. Labelled in UI. */
+/** Demo rows so Bo can preview the admin UI before database setup. Labelled in UI. */
 export const DEMO_SHOPS: AdminShopRow[] = [
   { id: 'demo-1', name: 'Aung Thu Kha Trend Shop', ownerEmail: 'owner@example.com', createdAt: '2026-12-01',
     status: 'active', cycle: 'monthly', baseIncludedChannel: 'tiktok',
@@ -36,57 +38,77 @@ export const DEMO_SHOPS: AdminShopRow[] = [
     monthlyTotal: 60000, currentPeriodEnd: '2027-11-20' },
 ];
 
-/** Returns admin email, or null. In demo mode (no Supabase) returns 'demo'. */
+/** Returns admin email, or null. In demo mode (no DATABASE_URL) returns
+ *  'demo' so Bo can preview the labelled demo admin UI. Real mode delegates
+ *  to requireAdmin() (session + ADMIN_EMAILS) and maps its AuthError to
+ *  null, preserving the admin layout/page contract. */
 export async function requireAdmin(): Promise<string | null> {
-  if (!isSupabaseReal) return 'demo';
+  if (!isDbConfigured()) return 'demo';
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    return isAdminEmail(user?.email) ? (user!.email as string) : null;
+    const user = await requireAdminUser();
+    return user.email;
   } catch { return null; }
 }
 
+function iso(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
 export async function listAdminShops(): Promise<{ shops: AdminShopRow[]; demo: boolean }> {
-  if (!isSupabaseReal) return { shops: DEMO_SHOPS, demo: true };
-  const db = createAdminClient();
+  if (!isDbConfigured()) return { shops: DEMO_SHOPS, demo: true };
   const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
-  const [{ data: shops }, { data: subs }, { data: members }, { data: channels }, { data: usage }, { data: topups }] =
-    await Promise.all([
-      db.from('shops').select('id,name,owner_email,created_at').order('created_at', { ascending: false }),
-      db.from('shop_subscriptions').select('*'),
-      db.from('shop_members').select('shop_id'),
-      db.from('channel_connections').select('shop_id,platform,is_active').eq('is_active', true),
-      db.from('ai_usage_events').select('shop_id').gte('created_at', monthStart.toISOString()),
-      db.from('ai_topups').select('shop_id,replies'),
-    ]);
-  const count = (rows: any[] | null, id: string) => (rows ?? []).filter((r) => r.shop_id === id).length;
-  const rows: AdminShopRow[] = (shops ?? []).map((s: any) => {
-    const sub = (subs ?? []).find((x: any) => x.shop_id === s.id);
-    const conns = (channels ?? []).filter((c: any) => c.shop_id === s.id)
-      .map((c: any) => (c.platform === 'facebook' ? 'messenger' : c.platform) as Channel);
+  // Aggregated in SQL; channel access_token is never selected here.
+  const rows = await query<{
+    id: string; name: string; owner_email: string; created_at: string | Date;
+    status: string | null; cycle: string | null; base_included_channel: string | null;
+    current_period_end: string | Date | null;
+    connections: string[] | null; seats: number; ai_used_month: number;
+    topup_replies: number;
+  }>(
+    `SELECT s.id, s.name, s.owner_email, s.created_at,
+            sub.status, sub.cycle, sub.base_included_channel, sub.current_period_end,
+            COALESCE((SELECT array_agg(c.platform ORDER BY c.platform)
+                        FROM channel_connections c
+                       WHERE c.shop_id = s.id AND c.is_active = true), '{}') AS connections,
+            (SELECT COUNT(*)::int FROM shop_members m WHERE m.shop_id = s.id) AS seats,
+            (SELECT COUNT(*)::int FROM ai_usage_events u
+              WHERE u.shop_id = s.id AND u.created_at >= $1) AS ai_used_month,
+            COALESCE((SELECT SUM(t.replies)::int FROM ai_topups t
+                       WHERE t.shop_id = s.id), 0) AS topup_replies
+       FROM shops s
+       LEFT JOIN shop_subscriptions sub ON sub.shop_id = s.id
+      ORDER BY s.created_at DESC`,
+    [monthStart],
+  );
+  const shops: AdminShopRow[] = rows.map((s) => {
+    const conns = (s.connections ?? [])
+      .map((platform) => (platform === 'facebook' ? 'messenger' : platform) as Channel);
     const billable = {
-      cycle: (sub?.cycle ?? 'monthly') as 'monthly' | 'annual',
-      baseIncludedChannel: (sub?.base_included_channel ?? 'tiktok') as 'tiktok' | 'viber',
-      connections: conns, seats: Math.max(1, count(members, s.id)),
+      cycle: (s.cycle ?? 'monthly') as 'monthly' | 'annual',
+      baseIncludedChannel: (s.base_included_channel ?? 'tiktok') as 'tiktok' | 'viber',
+      connections: conns, seats: Math.max(1, s.seats),
     };
     return {
-      id: s.id, name: s.name, ownerEmail: s.owner_email, createdAt: s.created_at,
-      status: sub?.status ?? 'trial', ...billable,
-      aiUsedMonth: count(usage, s.id),
-      topupReplies: (topups ?? []).filter((t: any) => t.shop_id === s.id)
-        .reduce((a: number, t: any) => a + t.replies, 0),
+      id: s.id, name: s.name, ownerEmail: s.owner_email,
+      createdAt: iso(s.created_at) ?? '',
+      status: s.status ?? 'trial', ...billable,
+      aiUsedMonth: s.ai_used_month,
+      topupReplies: s.topup_replies,
       monthlyTotal: calculateMonthly(billable).total,
-      currentPeriodEnd: sub?.current_period_end ?? null,
+      currentPeriodEnd: iso(s.current_period_end),
     };
   });
-  return { shops: rows, demo: false };
+  return { shops, demo: false };
 }
 
 export async function audit(adminEmail: string, action: string, shopId: string, detail: object) {
-  if (!isSupabaseReal) return;
+  if (!isDbConfigured()) return;
   try {
-    await createAdminClient().from('admin_audit_log')
-      .insert({ admin_email: adminEmail, action, shop_id: shopId, detail });
+    await query(
+      'INSERT INTO admin_audit_log (admin_email, action, shop_id, detail) VALUES ($1, $2, $3, $4::jsonb)',
+      [adminEmail, action, shopId || null, JSON.stringify(detail)],
+    );
   } catch { /* audit must never break the action */ }
 }
 
@@ -94,16 +116,13 @@ export async function audit(adminEmail: string, action: string, shopId: string, 
 export async function logAiUsage(shopId: string, provider = 'gemini', model?: string,
   inputTokens = 0, outputTokens = 0, costMmk = 0,
   source: 'ai' | 'rule' | 'slip_vision' = 'ai') {
-  if (!isSupabaseReal || !shopId) return;
-  const row = {
-    shop_id: shopId, provider, model: model ?? null,
-    input_tokens: inputTokens, output_tokens: outputTokens, cost_mmk: costMmk,
-  };
+  if (!isDbConfigured() || !shopId) return;
   try {
-    const { error } = await createAdminClient().from('ai_usage_events')
-      .insert({ ...row, source });
-    // Pre-migration-007 databases have no `source` column: retry without it
-    // so metering is not lost during Bo's manual setup window.
-    if (error) await createAdminClient().from('ai_usage_events').insert(row);
+    await query(
+      `INSERT INTO ai_usage_events
+         (shop_id, provider, model, input_tokens, output_tokens, cost_mmk, source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [shopId, provider, model ?? null, inputTokens, outputTokens, costMmk, source],
+    );
   } catch { /* metering must never break a reply */ }
 }

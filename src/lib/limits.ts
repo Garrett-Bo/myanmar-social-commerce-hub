@@ -21,11 +21,11 @@ export const GRACE_DAYS = 3;
 
 export interface SubscriptionLimits {
   status?: string | null;
-  current_period_end?: string | null;
+  current_period_end?: string | Date | null;
   paid_connections?: number | null;
   paid_seats?: number | null;
   ai_paused?: boolean | null;
-  grace_ends_at?: string | null;
+  grace_ends_at?: string | Date | null;
 }
 
 export interface LimitCheck {
@@ -101,9 +101,9 @@ export function canAddSeat(
   return check(paidSeats(subscription), membersAndPendingInvites, "seat");
 }
 
-function parseDate(value: string | null | undefined): Date | null {
+function parseDate(value: string | Date | null | undefined): Date | null {
   if (!value) return null;
-  const date = new Date(value);
+  const date = value instanceof Date ? value : new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
 }
 

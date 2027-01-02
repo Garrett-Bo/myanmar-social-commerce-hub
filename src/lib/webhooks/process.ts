@@ -1,15 +1,23 @@
+import 'server-only';
+
 import { normalizeBurmese } from '@/lib/burmese-converter';
 import { processCustomerMessage } from '@/lib/gemini-agent';
 import { db } from '@/lib/db';
-import { createAdminClient } from '@/lib/supabase/server';
+import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { rowToProduct, type ProductRow } from '@/lib/data/products';
 import type { PlatformType, Shop } from '@/types';
 import { checkDailyAiCap, logReplyUsage } from '@/lib/ai/usage';
 import { capHoldingReply } from '@/lib/ai/rules';
 
-export const isRealMode = Boolean(
-  process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
-);
+/**
+ * Inbound webhook processing (server-only).
+ * No user session here: the route verifies the provider signature first,
+ * then the shop is resolved from the channel connection matching
+ * (platform, page_id). A shop_id from the webhook payload is never trusted.
+ * Every query after that filters by the resolved shop_id.
+ * Demo mode (no DATABASE_URL): existing mock behaviour, labelled demo.
+ */
+export const isRealMode = isDbConfigured();
 
 export interface InboundMessage {
   platform: PlatformType;
@@ -20,10 +28,31 @@ export interface InboundMessage {
   customerName?: string;
 }
 
+type ChannelShopRow = {
+  channel_id: string;
+  // Server-only: used by the calling route to dispatch the reply, never
+  // put in an HTTP response.
+  access_token: string;
+  shop_id: string;
+  shop_name: string;
+  owner_email: string;
+  kpay_number: string | null;
+  kpay_name: string | null;
+  wave_number: string | null;
+  wave_name: string | null;
+};
+
+type ConversationRow = {
+  id: string;
+  ai_status: string;
+  ai_paused: boolean;
+  unread_count: number;
+};
+
 /** Returns reply text, or null when no shop / duplicate / nothing to send. */
 export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply: string; accessToken?: string; shopName: string } | null> {
   const normalized = normalizeBurmese(msg.text);
-  if (!isRealMode) {
+  if (!isDbConfigured()) {
     // Demo fallback: existing mock behaviour, unchanged.
     const match = msg.pageId ? await db.findShopByChannel(msg.platform, msg.pageId) : null;
     if (!match?.shop) { console.warn(`[${msg.platform} Webhook demo] No shop for ${msg.pageId}`); return null; }
@@ -36,75 +65,118 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     return { reply: ai.replyTextMm, accessToken: match.channel?.accessToken, shopName: match.shop.name };
   }
 
-  const supabase = createAdminClient(); // service role, server-only
-  const { data: channel } = await supabase.from('channel_connections')
-    .select('*, shops(*)').eq('platform', msg.platform).eq('page_id', msg.pageId).eq('is_active', true).maybeSingle();
-  if (!channel?.shops) { console.warn(`[${msg.platform} Webhook] No shop for page ${msg.pageId}`); return null; }
-  const shopRow: any = channel.shops;
-  const shop: Shop = { id: shopRow.id, name: shopRow.name, ownerEmail: shopRow.owner_email,
-    kpayNumber: shopRow.kpay_number ?? undefined, kpayName: shopRow.kpay_name ?? undefined,
-    waveNumber: shopRow.wave_number ?? undefined, waveName: shopRow.wave_name ?? undefined };
+  const channel = await queryOne<ChannelShopRow>(
+    `SELECT c.id AS channel_id, c.access_token,
+            s.id AS shop_id, s.name AS shop_name, s.owner_email,
+            s.kpay_number, s.kpay_name, s.wave_number, s.wave_name
+       FROM channel_connections c
+       JOIN shops s ON s.id = c.shop_id
+      WHERE c.platform = $1 AND c.page_id = $2 AND c.is_active = true
+      ORDER BY c.updated_at DESC
+      LIMIT 1`,
+    [msg.platform, msg.pageId],
+  );
+  if (!channel) { console.warn(`[${msg.platform} Webhook] No shop for page ${msg.pageId}`); return null; }
+  const shop: Shop = { id: channel.shop_id, name: channel.shop_name, ownerEmail: channel.owner_email,
+    kpayNumber: channel.kpay_number ?? undefined, kpayName: channel.kpay_name ?? undefined,
+    waveNumber: channel.wave_number ?? undefined, waveName: channel.wave_name ?? undefined };
 
   // Upsert conversation, insert inbound message (idempotent on platform_message_id).
-  const { data: conv, error: convErr } = await supabase.from('conversations').upsert({
-    shop_id: shop.id, platform: msg.platform, customer_platform_id: msg.senderId,
-    customer_name: msg.customerName ?? null, last_message: normalized, last_message_at: new Date().toISOString(),
-  }, { onConflict: 'shop_id,platform,customer_platform_id' }).select('*').single();
-  if (convErr) throw new Error(`conversation upsert: ${convErr.message}`);
+  const conv = await queryOne<ConversationRow>(
+    `INSERT INTO conversations
+       (shop_id, platform, customer_platform_id, customer_name, last_message, last_message_at)
+     VALUES ($1, $2, $3, $4, $5, now())
+     ON CONFLICT (shop_id, platform, customer_platform_id) DO UPDATE SET
+       customer_name = COALESCE(EXCLUDED.customer_name, conversations.customer_name),
+       last_message = EXCLUDED.last_message,
+       last_message_at = now()
+     RETURNING id, ai_status, ai_paused, unread_count`,
+    [shop.id, msg.platform, msg.senderId, msg.customerName ?? null, normalized],
+  );
+  if (!conv) throw new Error('conversation upsert: no row returned');
 
-  const { error: msgErr } = await supabase.from('messages').insert({
-    shop_id: shop.id, conversation_id: conv.id, platform: msg.platform,
-    platform_message_id: msg.platformMessageId ?? null, sender_type: 'customer',
-    raw_content: msg.text, normalized_content: normalized,
-  });
-  if (msgErr) {
-    if ((msgErr as any).code === '23505') { console.log('[Webhook] Duplicate message ignored', msg.platformMessageId); return null; }
-    throw new Error(`message insert: ${msgErr.message}`);
+  try {
+    await query(
+      `INSERT INTO messages
+         (shop_id, conversation_id, platform, platform_message_id, sender_type, raw_content, normalized_content)
+       VALUES ($1, $2, $3, $4, 'customer', $5, $6)`,
+      [shop.id, conv.id, msg.platform, msg.platformMessageId ?? null, msg.text, normalized],
+    );
+  } catch (err) {
+    if ((err as { code?: string })?.code === '23505') {
+      console.log('[Webhook] Duplicate message ignored', msg.platformMessageId);
+      return null;
+    }
+    throw err;
   }
+
+  const bumpUnread = () => query(
+    `UPDATE conversations SET unread_count = unread_count + 1
+      WHERE id = $1 AND shop_id = $2`,
+    [conv.id, shop.id],
+  );
 
   // Human takeover: inbound is stored above; AI stays silent until resumed.
   if (conv.ai_paused || conv.ai_status !== 'auto') {
-    await supabase.from('conversations')
-      .update({ unread_count: (conv.unread_count ?? 0) + 1 }).eq('id', conv.id);
+    await bumpUnread();
     return null;
   }
   // Per-shop daily AI cap: rules/holding reply only, never unlimited AI.
   const cap = await checkDailyAiCap(shop.id);
   if (cap.capped) {
     const holding = capHoldingReply(shop.name);
-    await supabase.from('messages').insert({
-      shop_id: shop.id, conversation_id: conv.id, platform: msg.platform,
-      sender_type: 'ai', raw_content: holding, normalized_content: holding,
-    });
-    await supabase.from('conversations').update({
-      last_message: holding, last_message_at: new Date().toISOString(),
-      unread_count: (conv.unread_count ?? 0) + 1,
-    }).eq('id', conv.id);
+    await query(
+      `INSERT INTO messages
+         (shop_id, conversation_id, platform, sender_type, raw_content, normalized_content)
+       VALUES ($1, $2, $3, 'ai', $4, $4)`,
+      [shop.id, conv.id, msg.platform, holding],
+    );
+    await query(
+      `UPDATE conversations
+          SET last_message = $3, last_message_at = now(), unread_count = unread_count + 1
+        WHERE id = $1 AND shop_id = $2`,
+      [conv.id, shop.id, holding],
+    );
     return { reply: holding, accessToken: channel.access_token, shopName: shop.name };
   }
 
-  const { data: productRows } = await supabase.from('products').select('*')
-    .eq('shop_id', shop.id).eq('is_available', true);
-  const { data: historyRows } = await supabase.from('messages').select('*')
-    .eq('conversation_id', conv.id).order('created_at', { ascending: false }).limit(10);
-  const history = (historyRows ?? []).reverse().map((r: any) => ({
+  const productRows = await query<ProductRow>(
+    `SELECT id, shop_id, sku, name_mm, name_en, category, price_mmk, stock_quantity,
+            image_url, is_available, variants, created_at, updated_at
+       FROM products
+      WHERE shop_id = $1 AND is_available = true`,
+    [shop.id],
+  );
+  const historyRows = await query<{ sender_type: string; raw_content: string; normalized_content: string | null }>(
+    `SELECT sender_type, raw_content, normalized_content
+       FROM messages
+      WHERE conversation_id = $1 AND shop_id = $2
+      ORDER BY created_at DESC
+      LIMIT 10`,
+    [conv.id, shop.id],
+  );
+  const history = historyRows.reverse().map((r) => ({
     role: r.sender_type === 'customer' ? 'user' as const : 'model' as const,
     content: r.normalized_content ?? r.raw_content,
   }));
 
   const ai = await processCustomerMessage(normalized, {
-    shop, products: ((productRows ?? []) as ProductRow[]).map(rowToProduct),
+    shop, products: productRows.map(rowToProduct),
     customerName: msg.customerName || `Customer (${msg.senderId.slice(-4)})`,
     conversationHistory: history.length ? history : [{ role: 'user', content: normalized }],
   });
 
-  await supabase.from('messages').insert({
-    shop_id: shop.id, conversation_id: conv.id, platform: msg.platform,
-    sender_type: 'ai', raw_content: ai.replyTextMm, normalized_content: ai.replyTextMm,
-  });
-  await supabase.from('conversations').update({
-    last_message: ai.replyTextMm, last_message_at: new Date().toISOString(),
-  }).eq('id', conv.id);
+  await query(
+    `INSERT INTO messages
+       (shop_id, conversation_id, platform, sender_type, raw_content, normalized_content)
+     VALUES ($1, $2, $3, 'ai', $4, $4)`,
+    [shop.id, conv.id, msg.platform, ai.replyTextMm],
+  );
+  await query(
+    `UPDATE conversations SET last_message = $3, last_message_at = now()
+      WHERE id = $1 AND shop_id = $2`,
+    [conv.id, shop.id, ai.replyTextMm],
+  );
 
   void logReplyUsage(shop.id, ai);
   return { reply: ai.replyTextMm, accessToken: channel.access_token, shopName: shop.name };
