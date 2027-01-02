@@ -5,8 +5,9 @@ import { INITIAL_PRODUCTS, INITIAL_SHOP } from '@/lib/store';
 import { tryRequireShopMember } from '@/lib/auth/require';
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { rowToProduct, ProductRow } from '@/lib/data/products';
-import { checkDailyAiCap, logReplyUsage } from '@/lib/ai/usage';
-import { capHoldingReply } from '@/lib/ai/rules';
+import { logReplyUsage } from '@/lib/ai/usage';
+import { aiBlockHoldingReply, aiBlockOwnerMessage, checkAiAllowance } from '@/lib/ai/allowance';
+import { tryRuleReply } from '@/lib/ai/rule-reply';
 
 // Authorised by EITHER a signed-in shop member (body.shopId, checked
 // against shop_members) OR the trusted-server CHAT_API_KEY. The browser UI
@@ -95,13 +96,23 @@ export async function POST(req: NextRequest) {
           message: 'AI is paused for this conversation (human takeover).' });
       }
     }
-    // Per-shop daily AI cap (never unlimited).
+    // AI gate (never unlimited): overdue past grace, monthly 500 + top-up
+    // allowance, then the daily cap. Zero-cost rule replies stay allowed
+    // and do not count against the allowance (see lib/ai/allowance.ts).
     if (viaSession && shopId) {
-      const cap = await checkDailyAiCap(shopId);
-      if (cap.capped) {
-        const holding = capHoldingReply(shop.name);
-        return NextResponse.json({ capped: true, replyText: holding, replyTextMm: holding,
-          aiSource: 'rule', message: `Daily AI cap reached (${cap.used}/${cap.cap}).` });
+      const allowance = await checkAiAllowance(shopId);
+      if (!allowance.allowed) {
+        const rule = tryRuleReply({ message, shop, products,
+          customerName: customerName || 'Customer' });
+        const reply = rule ?? aiBlockHoldingReply(allowance.reason, shop.name);
+        if (rule) {
+          void logReplyUsage(shopId, { aiSource: 'rule', aiProvider: 'rule', costMmk: 0 });
+        }
+        return NextResponse.json({ capped: true, blocked: true, reason: allowance.reason,
+          replyText: reply, replyTextMm: reply, aiSource: 'rule',
+          message: aiBlockOwnerMessage(allowance),
+          usage: { usedThisMonth: allowance.usedThisMonth,
+            allowanceTotal: allowance.allowanceTotal, remaining: allowance.remaining } });
       }
     }
 

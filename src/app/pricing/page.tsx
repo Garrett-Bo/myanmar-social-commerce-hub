@@ -1,5 +1,9 @@
+'use client';
+
+import { useEffect, useState } from 'react';
 import { PRICING, fmtMmk } from '@/lib/pricing';
 import { UsageMeter } from '@/components/usage-meter';
+import { useAuth } from '@/context/auth-context';
 
 const rows: [string, string][] = [
   ['Base shop (monthly)', fmtMmk(PRICING.baseMonthly)],
@@ -13,6 +17,29 @@ const rows: [string, string][] = [
 ];
 
 export default function PricingPage() {
+  const { currentShop, isDemo } = useAuth();
+  // Real AI usage counts for the signed-in shop in real mode; the demo
+  // count below is labelled demo and only shown in demo mode / pre-load.
+  const [aiUsage, setAiUsage] = useState<{ used: number; total: number; demo: boolean }>(
+    { used: 342, total: PRICING.includedAiRepliesPerMonth, demo: true });
+
+  useEffect(() => {
+    if (isDemo || !currentShop?.id) {
+      setAiUsage({ used: 342, total: PRICING.includedAiRepliesPerMonth, demo: true });
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/billing?shopId=${encodeURIComponent(currentShop.id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.aiUsage) return;
+        setAiUsage({ used: json.aiUsage.usedThisMonth,
+          total: json.aiUsage.allowanceTotal, demo: false });
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [currentShop, isDemo]);
+
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50 px-4 py-6 sm:px-6">
       <div className="mx-auto max-w-2xl">
@@ -32,7 +59,9 @@ export default function PricingPage() {
           Example: TikTok + Messenger with 2 staff seats = {fmtMmk(45000)}/month.
           Payment by KPay or WavePay. Annual discount applies to base, connections and seats; AI top-ups are pay-as-you-go.
         </p>
-        <div className="mt-4"><UsageMeter used={342} demo /></div>
+        <div className="mt-4">
+          <UsageMeter used={aiUsage.used} total={aiUsage.total} demo={aiUsage.demo} />
+        </div>
       </div>
     </div>
   );

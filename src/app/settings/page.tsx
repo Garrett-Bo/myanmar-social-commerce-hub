@@ -21,10 +21,13 @@ import { TeamInvites } from '@/components/team-invites';
 import Link from 'next/link';
 
 export default function SettingsPage() {
-  const { currentShop, updateCurrentShop } = useAuth();
+  const { currentShop, updateCurrentShop, isDemo } = useAuth();
   const [shop, setShop] = useState<Shop>(currentShop);
   const [channels, setChannels] = useState<ChannelConnection[]>([]);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  // Real AI usage counts in real mode; labelled demo counts otherwise.
+  const [aiUsage, setAiUsage] = useState<{ used: number; total: number; demo: boolean }>(
+    { used: 0, total: 500, demo: true });
 
   useEffect(() => {
     setShop(currentShop);
@@ -33,7 +36,21 @@ export default function SettingsPage() {
       setChannels(chs);
     }
     loadChannels();
-  }, [currentShop]);
+    if (isDemo || !currentShop?.id) {
+      setAiUsage({ used: 0, total: 500, demo: true });
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/billing?shopId=${encodeURIComponent(currentShop.id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.aiUsage) return;
+        setAiUsage({ used: json.aiUsage.usedThisMonth,
+          total: json.aiUsage.allowanceTotal, demo: false });
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [currentShop, isDemo]);
 
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -81,7 +98,7 @@ export default function SettingsPage() {
           )}
         </div>
 
-        <UsageMeter used={0} demo />
+        <UsageMeter used={aiUsage.used} total={aiUsage.total} demo={aiUsage.demo} />
         <div className="flex flex-wrap gap-2 text-xs font-semibold">
           <Link href="/billing" className="min-h-11 inline-flex items-center rounded-lg bg-slate-900 px-4 text-white">Billing</Link>
           <Link href="/analytics" className="min-h-11 inline-flex items-center rounded-lg border border-slate-300 bg-white px-4 text-slate-800">Analytics</Link>

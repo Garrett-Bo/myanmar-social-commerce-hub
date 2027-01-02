@@ -9,7 +9,9 @@ import type { AgentResponse } from '@/lib/gemini-agent';
  * set, else AI_DAILY_CAP_DEFAULT (default 100). Never unlimited: a cap of 0
  * means AI replies are off for the shop (rules/holding reply still work).
  * Counts only source='ai' events today (UTC day boundary; note for Bo).
- * All helpers fail open on metering errors except an explicit cap hit —
+ * Monthly allowance + overdue pause live in lib/ai/allowance.ts, which
+ * calls checkDailyAiCap as its last gate. Helpers fail open on metering
+ * errors except an explicit cap hit —
  * a broken usage query must not silence a shop, but a counted cap must hold.
  * Callers (chat route, webhook processor) have already authorised the shop:
  * session member / CHAT_API_KEY, or a signature-verified channel webhook.
@@ -38,7 +40,10 @@ export async function checkDailyAiCap(shopId: string): Promise<{ capped: boolean
 }
 
 /** Log one reply's provider/model/tokens/cost. Rule replies log cost 0. */
-export async function logReplyUsage(shopId: string, response: AgentResponse): Promise<void> {
+export async function logReplyUsage(
+  shopId: string,
+  response: Pick<AgentResponse, 'aiSource' | 'aiProvider' | 'aiModel' | 'inputTokens' | 'outputTokens' | 'costMmk'>,
+): Promise<void> {
   if (!shopId) return;
   const source = response.aiSource ?? 'rule';
   await logAiUsage(

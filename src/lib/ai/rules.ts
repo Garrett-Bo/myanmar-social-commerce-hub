@@ -61,3 +61,13 @@ export function matchRuleReply(opts: {
 export function capHoldingReply(shopName: string): string {
   return `မင်္ဂလာပါရှင့်။ ${shopName} မှ မက်ဆေ့ချ်လက်ခံရရှိပါတယ်ရှင့်။ ဆိုင်တာဝန်ခံက အမြန်ဆုံး ပြန်လည်ဖြေကြားပေးပါမယ်ရှင့်။ ခဏစောင့်ပေးပါနော်။`;
 }
+
+/** Holding reply when the monthly AI allowance (incl. top-ups) is used up. */
+export function allowanceExhaustedHoldingReply(shopName: string): string {
+  return `မင်္ဂလာပါရှင့်။ ${shopName} ရဲ့ AI အကူအညီ ဒီလအတွက် အသုံးပြုခွင့် ပြည့်သွားပါပြီရှင့်။ ဆိုင်တာဝန်ခံက အမြန်ဆုံး ကိုယ်တိုင် ပြန်လည်ဖြေကြားပေးပါမယ်ရှင့်။ ခဏစောင့်ပေးပါနော်။`;
+}
+
+/** Holding reply when AI is paused (overdue past grace / cancelled). */
+export function overdueHoldingReply(shopName: string): string {
+  return `မင်္ဂလာပါရှင့်။ ${shopName} ရဲ့ AI အကူအညီ ခဏရပ်ထားပါတယ်ရှင့်။ ဆိုင်တာဝန်ခံက အမြန်ဆုံး ကိုယ်တိုင် ပြန်လည်ဖြေကြားပေးပါမယ်ရှင့်။ ခဏစောင့်ပေးပါနော်။`;
+}

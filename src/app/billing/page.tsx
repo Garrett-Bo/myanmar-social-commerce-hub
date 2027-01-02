@@ -14,7 +14,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
-import { PRICING, aiAllowance, calculateMonthly, fmtMmk } from "@/lib/pricing";
+import { PRICING, calculateMonthly, expectedBillingAmount, fmtMmk } from "@/lib/pricing";
 import { aiPauseState, paidConnections, paidSeats } from "@/lib/limits";
 import { apiJson } from "@/lib/client-api";
 
@@ -105,6 +105,9 @@ export default function BillingPage() {
   const [connectionsUsed, setConnectionsUsed] = useState(0);
   const [seatsUsed, setSeatsUsed] = useState(0);
   const [topupRemaining, setTopupRemaining] = useState(0);
+  const [aiUsed, setAiUsed] = useState(0);
+  const [aiTotal, setAiTotal] = useState(PRICING.includedAiRepliesPerMonth);
+  const [packs, setPacks] = useState(1);
   const [requests, setRequests] = useState<BillingRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -126,6 +129,8 @@ export default function BillingPage() {
       setConnectionsUsed(2);
       setSeatsUsed(2);
       setTopupRemaining(340);
+      setAiUsed(342);
+      setAiTotal(PRICING.includedAiRepliesPerMonth + 340);
       setRequests([]);
       setLoading(false);
       return;
@@ -143,13 +148,20 @@ export default function BillingPage() {
           connectionsUsed: number;
           seatsUsed: number;
           topupReplies: number;
+          aiUsage?: {
+            usedThisMonth: number; allowanceTotal: number;
+            topupRemaining: number; remaining: number;
+          };
         }>(`/api/billing?shopId=${encodeURIComponent(shopId)}`),
         fetch(`/api/billing/requests?shopId=${encodeURIComponent(shopId)}`),
       ]);
       setSubscription(summary.subscription ?? null);
       setConnectionsUsed(summary.connectionsUsed ?? 0);
       setSeatsUsed(summary.seatsUsed ?? 0);
-      setTopupRemaining(Math.max(0, summary.topupReplies ?? 0));
+      // Real counts from ai_usage_events + ai_topups (lib/ai/allowance).
+      setAiUsed(summary.aiUsage?.usedThisMonth ?? 0);
+      setAiTotal(summary.aiUsage?.allowanceTotal ?? PRICING.includedAiRepliesPerMonth);
+      setTopupRemaining(Math.max(0, summary.aiUsage?.topupRemaining ?? 0));
       if (requestsRes.ok) {
         const json = (await requestsRes.json()) as { requests?: BillingRequest[] };
         setRequests(json.requests ?? []);
@@ -179,16 +191,37 @@ export default function BillingPage() {
       }),
     [connectionLimit, seatLimit],
   );
-  const allowance = aiAllowance(0, topupRemaining);
+  const allowance = {
+    used: aiUsed, total: aiTotal,
+    remaining: Math.max(0, aiTotal - aiUsed),
+  };
+  const expectation = expectedBillingAmount(kind, {
+    paidConnections: connectionLimit, paidSeats: seatLimit,
+    packs: kind === "ai_topup" ? packs : undefined,
+  });
   const pause = aiPauseState(subscription);
   const pending = requests.filter((r) => r.status === "pending");
 
   function chooseKind(next: BillingKind) {
     setKind(next);
-    setAmount(String(KIND_AMOUNTS[next]));
+    setAmount(String(expectedBillingAmount(next, {
+      paidConnections: connectionLimit, paidSeats: seatLimit,
+      packs: next === "ai_topup" ? packs : undefined,
+    }).expectedAmount));
     setFormError(null);
     setFormSuccess(null);
   }
+
+  // Keep the amount at the exact expected price when the loaded plan
+  // (paid connections/seats) arrives; typing a different amount is left
+  // alone and the server rejects it with the expected amount.
+  useEffect(() => {
+    setAmount(String(expectedBillingAmount(kind, {
+      paidConnections: connectionLimit, paidSeats: seatLimit,
+      packs: kind === "ai_topup" ? packs : undefined,
+    }).expectedAmount));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionLimit, seatLimit]);
 
   function startUpgrade(next: BillingKind) {
     chooseKind(next);
@@ -217,6 +250,7 @@ export default function BillingPage() {
           kind,
           method,
           amount: Number(amount),
+          ...(kind === "ai_topup" ? { packs } : {}),
           txnId: txnId.trim(),
           senderName: senderName.trim(),
           senderPhone: senderPhone.trim(),
@@ -332,12 +366,11 @@ export default function BillingPage() {
               <Sparkles className="h-3.5 w-3.5" aria-hidden /> AI replies
             </dt>
             <dd className="mt-1 font-semibold">
-              {allowance.total}/month
-              {topupRemaining > 0 && (
-                <span className="block text-xs font-normal text-slate-500">
-                  incl. {topupRemaining} top-up left
-                </span>
-              )}
+              {allowance.used} / {allowance.total} this month{isDemo ? " (demo)" : ""}
+              <span className="block text-xs font-normal text-slate-500">
+                {allowance.remaining} remaining
+                {topupRemaining > 0 ? ` · incl. ${topupRemaining} top-up left` : ""}
+              </span>
             </dd>
           </div>
         </dl>
@@ -403,7 +436,9 @@ export default function BillingPage() {
             >
               {(Object.keys(KIND_LABELS) as BillingKind[]).map((value) => (
                 <option key={value} value={value}>
-                  {KIND_LABELS[value]} — {fmtMmk(KIND_AMOUNTS[value])}
+                  {KIND_LABELS[value]} — {fmtMmk(expectedBillingAmount(value, {
+                    paidConnections: connectionLimit, paidSeats: seatLimit,
+                  }).expectedAmount)}
                 </option>
               ))}
             </select>
@@ -422,6 +457,24 @@ export default function BillingPage() {
             </select>
           </div>
           <div>
+            {kind === "ai_topup" && (
+              <div className="mb-3">
+                <label htmlFor="billing-packs" className={labelClass}>
+                  Top-up packs ({PRICING.topupReplies} replies each)
+                </label>
+                <input
+                  id="billing-packs"
+                  type="number" inputMode="numeric" min={1} max={100} step={1}
+                  value={packs}
+                  onChange={(e) => {
+                    const next = Math.max(1, Math.min(100, Math.floor(Number(e.target.value)) || 1));
+                    setPacks(next);
+                    setAmount(String(next * PRICING.topupPrice));
+                  }}
+                  className={`${inputClass} mt-1`}
+                />
+              </div>
+            )}
             <label htmlFor="billing-amount" className={labelClass}>Amount (MMK)</label>
             <input
               id="billing-amount"
@@ -434,6 +487,9 @@ export default function BillingPage() {
               onChange={(e) => setAmount(e.target.value)}
               className={`${inputClass} mt-1`}
             />
+            <p className="mt-1 text-xs text-slate-500">
+              Exact amount required: {fmtMmk(expectation.expectedAmount)} ({expectation.breakdown}).
+            </p>
           </div>
           <div>
             <label htmlFor="billing-txn" className={labelClass}>Transaction ID</label>
