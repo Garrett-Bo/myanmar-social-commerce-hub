@@ -40,7 +40,7 @@ Telegram order alerts.
 | Facebook/TikTok webhooks | Signature-verified, idempotent; not yet verified against live Meta/TikTok apps |
 | Database | Own Postgres schema (`db/schema.sql`) + data layer; JSON/localStorage only in demo mode |
 | Auth / multi-tenancy | Email+password + shop membership in real mode |
-| Google Sheets | CSV import/export only, no Sheets API sync yet |
+| Google Sheets | CSV import/export; Sheets API sync code exists but is env-gated off until Google credentials are configured (docs/SHEETS_AND_CHANNEL_OAUTH.md) |
 | Payments | Manual KPay/WavePay slip workflow, no gateway |
 
 ## Quick start

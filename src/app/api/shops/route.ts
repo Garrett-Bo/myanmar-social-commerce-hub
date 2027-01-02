@@ -17,7 +17,7 @@ export const dynamic = 'force-dynamic';
  */
 
 const COLUMNS =
-  'id, name, owner_email, telegram_chat_id, google_sheet_id, kpay_number, kpay_name, wave_number, wave_name, created_at, updated_at';
+  'id, name, owner_email, telegram_chat_id, google_sheet_id, kpay_number, kpay_name, wave_number, wave_name, opening_hours_text, created_at, updated_at';
 
 function fail(err: unknown) {
   if (err instanceof AuthError) {
@@ -109,6 +109,7 @@ const PATCHABLE: Record<string, string> = {
   name: 'name', telegramChatId: 'telegram_chat_id', googleSheetId: 'google_sheet_id',
   kpayNumber: 'kpay_number', kpayName: 'kpay_name',
   waveNumber: 'wave_number', waveName: 'wave_name',
+  openingHoursText: 'opening_hours_text',
 };
 
 export async function PATCH(request: Request) {
@@ -126,6 +127,12 @@ export async function PATCH(request: Request) {
     for (const [key, column] of Object.entries(PATCHABLE)) {
       const value = body.updates?.[key];
       if (value === undefined) continue;
+      if (key === 'openingHoursText' && value !== null && value !== '' &&
+          (typeof value !== 'string' || value.trim().length > 200)) {
+        return NextResponse.json(
+          { error: 'Opening hours must be text of at most 200 characters.' },
+          { status: 400 });
+      }
       params.push(value === '' ? null : value);
       sets.push(`${column} = $${params.length}`);
     }

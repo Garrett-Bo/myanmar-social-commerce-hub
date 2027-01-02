@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { Shop } from '@/types';
-import { db, MOCK_SHOPS } from '@/lib/db';
+import { demoDb as db, MOCK_SHOPS } from '@/lib/demo/demo-db';
 import { apiPatch, apiPost } from '@/lib/client-api';
 
 /**
@@ -46,6 +46,7 @@ type ShopRow = {
   kpay_name?: string | null; kpayName?: string;
   wave_number?: string | null; waveNumber?: string;
   wave_name?: string | null; waveName?: string;
+  opening_hours_text?: string | null; openingHoursText?: string;
   created_at?: string; createdAt?: string; updated_at?: string; updatedAt?: string;
 };
 
@@ -58,6 +59,7 @@ function rowToShop(r: ShopRow): Shop {
     kpayName: r.kpay_name ?? r.kpayName ?? undefined,
     waveNumber: r.wave_number ?? r.waveNumber ?? undefined,
     waveName: r.wave_name ?? r.waveName ?? undefined,
+    openingHoursText: r.opening_hours_text ?? r.openingHoursText ?? undefined,
     createdAt: r.created_at ?? r.createdAt, updatedAt: r.updated_at ?? r.updatedAt,
   };
 }

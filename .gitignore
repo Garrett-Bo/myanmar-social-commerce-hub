@@ -40,3 +40,6 @@ data/
 # env files (keep .env.example tracked)
 .env.*
 !.env.example
+
+# agent teamwork scratch (deleted in topic 35 - do not recommit)
+.agents/

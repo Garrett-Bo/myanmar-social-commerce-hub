@@ -58,7 +58,7 @@ export default function RegisterPage() {
             <span className="text-xs font-semibold text-slate-600">Password</span>
             <input type="password" required minLength={8} autoComplete="new-password"
               value={password} onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 8 characters" className={inputCls} />
+              placeholder="At least 10 characters, not a common password" className={inputCls} />
           </label>
           {error && (
             <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>
