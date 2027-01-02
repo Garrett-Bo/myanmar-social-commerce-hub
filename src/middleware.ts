@@ -38,6 +38,9 @@ export function middleware(request: NextRequest) {
     res.headers.set('x-request-id', requestId);
     return res;
   };
+  if (request.nextUrl.pathname === '/api/health') {
+    return withId(NextResponse.next());
+  }
   if (!process.env.DATABASE_URL) {
     // Demo preview is local/dev only. Production without a database is a
     // misconfiguration: fail closed instead of opening demo/admin.

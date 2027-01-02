@@ -81,7 +81,7 @@ export default function RiderListPage() {
             codCollectedAt: collectCod ? new Date().toISOString() : o.codCollectedAt }
         : o));
       setNote(collectCod
-        ? `Delivered and COD ${order.totalMmk.toLocaleString()} MMK collected (owner records collection).`
+        ? `Delivered and COD ${order.totalMmk.toLocaleString()} MMK collected.`
         : 'Marked delivered.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not mark delivered');

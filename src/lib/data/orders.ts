@@ -220,11 +220,16 @@ export async function editOrder(
 ): Promise<Order> {
   if (!isDbConfigured()) throw new AuthError(503, 'Demo mode: order editing needs a configured database.');
   const { role } = await requireShopMember(shopId);
+  // Recording cash actually collected on delivery is an operational
+  // record any member/rider can make; pricing/refund decisions stay owner.
   const moneyTouched = edit.deliveryFeeMmk !== undefined || edit.paymentMethod !== undefined
-    || edit.refundStatus !== undefined || edit.refundAmountMmk !== undefined
-    || edit.codCollectedAmountMmk !== undefined;
+    || edit.refundStatus !== undefined || edit.refundAmountMmk !== undefined;
   if (moneyTouched && role !== 'owner') {
-    throw new AuthError(403, 'Only the shop owner can change payment, refund or COD amounts.');
+    throw new AuthError(403, 'Only the shop owner can change payment or refund amounts.');
+  }
+  if (edit.refundStatus !== undefined
+    && !['none', 'pending', 'refunded', 'rejected'].includes(edit.refundStatus)) {
+    throw new AuthError(400, 'refundStatus must be none, pending, refunded or rejected.');
   }
   if (edit.riderId) {
     const rider = await queryOne<{ id: string }>(

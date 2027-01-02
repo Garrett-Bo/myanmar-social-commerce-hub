@@ -155,10 +155,17 @@ export default function OrdersPage() {
           customerName: edit.customerName, customerPhone: edit.customerPhone,
           township: edit.township, fullAddress: edit.fullAddress,
           notes: edit.notes,
-          deliveryFeeMmk: Number(edit.deliveryFeeMmk) || 0,
-          refundStatus: edit.refundStatus,
-          refundAmountMmk: edit.refundAmountMmk ? Number(edit.refundAmountMmk) : undefined,
-          refundReason: edit.refundReason,
+          // Money fields only when changed, so staff can edit contact
+          // details without tripping the owner-only money guard.
+          deliveryFeeMmk: Number(edit.deliveryFeeMmk) !== detail.deliveryFeeMmk
+            ? Number(edit.deliveryFeeMmk) || 0 : undefined,
+          refundStatus: edit.refundStatus !== (detail.refundStatus ?? 'none')
+            ? edit.refundStatus : undefined,
+          refundAmountMmk: edit.refundAmountMmk
+            && Number(edit.refundAmountMmk) !== detail.refundAmountMmk
+            ? Number(edit.refundAmountMmk) : undefined,
+          refundReason: edit.refundReason !== (detail.refundReason ?? '')
+            ? edit.refundReason : undefined,
           codCollectedAmountMmk: edit.codCollectedAmountMmk
             ? Number(edit.codCollectedAmountMmk) : undefined,
         },
@@ -570,7 +577,7 @@ export default function OrdersPage() {
               ['notes', 'Notes'], ['deliveryFeeMmk', 'Delivery fee MMK (owner)'],
               ['refundAmountMmk', 'Refund amount MMK (owner)'],
               ['refundReason', 'Refund reason'],
-              ['codCollectedAmountMmk', 'COD collected MMK (owner)'],
+              ['codCollectedAmountMmk', 'COD collected MMK'],
             ] as const).map(([key, label]) => (
               <label key={key} className="block text-sm">
                 <span className="text-xs font-semibold text-slate-600">{label}</span>

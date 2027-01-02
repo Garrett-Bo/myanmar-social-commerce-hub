@@ -21,7 +21,12 @@ export async function savePaymentSlip(
   if (!isDbConfigured()) {
     return { ...slip, id: `demo-slip-${Date.now()}`, createdAt: new Date().toISOString() };
   }
-  const { user } = await requireShopMember(slip.shopId);
+  const { user, role } = await requireShopMember(slip.shopId);
+  // Confirming/rejecting is a money decision (owner only) on every path,
+  // including saving a slip already marked confirmed.
+  if ((slip.status === 'confirmed' || slip.status === 'rejected') && role !== 'owner') {
+    throw new AuthError(403, 'Only the shop owner can confirm or reject payment slips.');
+  }
   // A linked order/conversation must belong to this shop, not another one.
   if (slip.orderId) {
     const order = await queryOne<{ id: string }>(
