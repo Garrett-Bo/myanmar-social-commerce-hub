@@ -5,6 +5,7 @@ import { processCustomerMessage } from '@/lib/gemini-agent';
 import { db } from '@/lib/db';
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { rowToProduct, type ProductRow } from '@/lib/data/products';
+import { createChatOrder } from '@/lib/data/orders';
 import type { PlatformType, Shop } from '@/types';
 import { logReplyUsage } from '@/lib/ai/usage';
 import { aiBlockHoldingReply, checkAiAllowance } from '@/lib/ai/allowance';
@@ -62,6 +63,10 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
       shop: match.shop, products,
       customerName: msg.customerName || `Customer (${msg.senderId.slice(-4)})`,
       conversationHistory: [{ role: 'user', content: normalized }],
+      platform: msg.platform,
+      senderPlatformId: msg.senderId,
+      // Demo only: labelled mock store, never presented as a real order.
+      orderPersistence: 'demo',
     });
     return { reply: ai.replyTextMm, accessToken: match.channel?.accessToken, shopName: match.shop.name };
   }
@@ -175,6 +180,21 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     shop, products,
     customerName: msg.customerName || `Customer (${msg.senderId.slice(-4)})`,
     conversationHistory: history.length ? history : [{ role: 'user', content: normalized }],
+    platform: msg.platform,
+    senderPlatformId: msg.senderId,
+    // Real mode: a completed checkout is inserted into the Postgres orders
+    // table for the shop resolved above from the channel row (never a
+    // payload shop_id), linked to this conversation. The platform message
+    // id is the idempotency key, so a redelivered webhook cannot create a
+    // second order even if it somehow gets past the message dedupe above.
+    orderPersistence: 'postgres',
+    persistOrder: (draft) => createChatOrder(shop.id, {
+      ...draft,
+      conversationId: conv.id,
+      idempotencyKey: msg.platformMessageId
+        ? `webhook:${msg.platform}:${msg.platformMessageId}`
+        : undefined,
+    }),
   });
 
   await query(
