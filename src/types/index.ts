@@ -109,6 +109,7 @@ export interface Order {
   paymentSlipUrl?: string;
   status: OrderStatus;
   createdAt: string;
+  conversationId?: string; // inbox thread that produced the order, when known
 }
 
 /**
