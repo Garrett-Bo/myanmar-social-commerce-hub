@@ -11,6 +11,7 @@
 import { Pool } from 'pg';
 import { hashPassword } from '../src/lib/auth/password';
 import { requireDatabaseUrl } from './env';
+import { pgSslConfig } from '../src/lib/db/postgres';
 
 const SHOP_ID = '11111111-1111-4111-8111-111111111111';
 const PRODUCT_IDS = [
@@ -35,13 +36,16 @@ async function main(): Promise<void> {
   }
   const pool = new Pool({
     connectionString: requireDatabaseUrl(),
-    ssl: process.env.PG_SSL === 'require' ? { rejectUnauthorized: false } : undefined,
+    ssl: pgSslConfig(),
   });
   try {
     const upsertUser = async (email: string, password: string): Promise<string> => {
       const { rows } = await pool.query<{ id: string }>(
-        `INSERT INTO users (email, password_hash) VALUES ($1, $2)
-         ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now()
+        `INSERT INTO users (email, password_hash, email_verified_at)
+         VALUES ($1, $2, now())
+         ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash,
+           email_verified_at = COALESCE(users.email_verified_at, now()),
+           updated_at = now()
          RETURNING id`,
         [email, await hashPassword(password)],
       );

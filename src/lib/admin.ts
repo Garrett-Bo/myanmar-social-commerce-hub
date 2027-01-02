@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { isDbConfigured, query } from '@/lib/db/postgres';
+import { demoModeAllowed, isDbConfigured, query } from '@/lib/db/postgres';
 import { requireAdmin as requireAdminUser } from '@/lib/auth/require';
 import { calculateMonthly, type Channel } from '@/lib/pricing';
 
@@ -43,7 +43,7 @@ export const DEMO_SHOPS: AdminShopRow[] = [
  *  to requireAdmin() (session + ADMIN_EMAILS) and maps its AuthError to
  *  null, preserving the admin layout/page contract. */
 export async function requireAdmin(): Promise<string | null> {
-  if (!isDbConfigured()) return 'demo';
+  if (!isDbConfigured()) return demoModeAllowed() ? 'demo' : null;
   try {
     const user = await requireAdminUser();
     return user.email;
@@ -56,7 +56,9 @@ function iso(value: string | Date | null | undefined): string | null {
 }
 
 export async function listAdminShops(): Promise<{ shops: AdminShopRow[]; demo: boolean }> {
-  if (!isDbConfigured()) return { shops: DEMO_SHOPS, demo: true };
+  if (!isDbConfigured()) {
+    return demoModeAllowed() ? { shops: DEMO_SHOPS, demo: true } : { shops: [], demo: false };
+  }
   const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
   // Aggregated in SQL; channel access_token is never selected here.
   const rows = await query<{

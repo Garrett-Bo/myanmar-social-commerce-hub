@@ -4,7 +4,8 @@ import { AuthError, requireAdmin } from "@/lib/auth/require";
 import type { PoolClient } from "pg";
 import { isDbConfigured, query, queryOne, withTransaction } from "@/lib/db/postgres";
 import { PRICING, validateBillingAmount } from "@/lib/pricing";
-import { paidConnections, paidSeats } from "@/lib/limits";
+import { isEntitled, paidConnections, paidSeats, type SubscriptionLimits } from "@/lib/limits";
+import { readJsonOrNull } from "@/lib/http/request";
 
 /**
  * Admin review of billing payment requests (slip data submitted by shops).
@@ -88,6 +89,11 @@ const REQUEST_COLUMNS =
 export async function GET() {
   const actor = await requireAdminActor();
   if (actor instanceof NextResponse) return actor;
+  await query(
+    `UPDATE billing_requests SET status = 'expired'
+      WHERE status = 'pending'
+        AND COALESCE(expires_at, created_at + interval '7 days') <= now()`,
+  ).catch(() => undefined);
 
   try {
     const rows = await query<BillingRequestRow & { shop_name: string }>(
@@ -117,10 +123,8 @@ export async function POST(request: NextRequest) {
   if (actor instanceof NextResponse) return actor;
   const actorEmail = actor;
 
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
+  const body = await readJsonOrNull(request, 16 * 1024);
+  if (!body) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
@@ -165,46 +169,82 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, status: "rejected" });
   }
 
-  // --- Approve: amount guard, then claim + payment + entitlement. ---
-  const pending = await queryOne<BillingRequestRow>(
-    `SELECT id, shop_id, kind, amount_mmk, method, txn_id, sender_name,
-            sender_phone, status, created_at
-       FROM billing_requests WHERE id = $1 AND status = 'pending'`,
-    [requestId],
-  );
-  if (!pending) {
-    return NextResponse.json(
-      { error: "Billing request not found or already reviewed." },
-      { status: 409 },
-    );
-  }
-  const amountOk =
-    pending.kind === "monthly"
-      ? pending.amount_mmk >= PRICING.baseMonthly
-      : pending.kind === "annual"
-        ? pending.amount_mmk >= PRICING.baseAnnual
-        : validateBillingAmount(pending.kind, pending.amount_mmk).ok;
-  if (!amountOk) {
-    const expected =
-      pending.kind === "monthly" ? PRICING.baseMonthly
-      : pending.kind === "annual" ? PRICING.baseAnnual
-      : validateBillingAmount(pending.kind, pending.amount_mmk).expectation.expectedAmount;
-    return NextResponse.json(
-      {
-        error:
-          `Claimed amount ${pending.amount_mmk.toLocaleString("en-US")} MMK does not ` +
-          `match pricing for ${pending.kind} (expected ${expected.toLocaleString("en-US")} MMK` +
-          `${pending.kind === "monthly" || pending.kind === "annual" ? " or more incl. paid extras" : ""}). ` +
-          `Reject it and ask the shop to resubmit with the correct amount.`,
-        expectedAmount: expected,
-      },
-      { status: 422 },
-    );
-  }
-
-  // --- Claim + payment + entitlement in one transaction. ---
+  // --- Approve: recalculate + claim + payment + entitlement, one txn. ---
+  // The amount is re-validated INSIDE the transaction against the
+  // subscription as it stands at approval time: extras added between
+  // claim and approval are charged, so a renewal cannot renew extras
+  // underpaid. Extra connection/seat approval requires a valid trial or
+  // paid plan and never mints/extends a plan by itself.
   try {
     const result = await withTransaction(async (client) => {
+      const { rows: reqRows } = await client.query<BillingRequestRow & {
+        expires_at: string | Date | null;
+      }>(
+        `SELECT id, shop_id, kind, amount_mmk, method, txn_id, sender_name,
+                sender_phone, status, created_at, expires_at
+           FROM billing_requests WHERE id = $1 FOR UPDATE`,
+        [requestId],
+      );
+      const pending = reqRows[0];
+      if (!pending || pending.status !== "pending") return null;
+      const expiresAt = pending.expires_at
+        ? new Date(pending.expires_at)
+        : new Date(new Date(pending.created_at).getTime() + 7 * 24 * 60 * 60 * 1000);
+      if (expiresAt.getTime() <= Date.now()) {
+        await client.query(
+          `UPDATE billing_requests SET status = 'expired' WHERE id = $1`,
+          [requestId]);
+        throw new BillingApprovalError(410,
+          "This payment claim has expired (7 days). Ask the shop to resubmit.");
+      }
+      // An approved txn anywhere (or a confirmed slip in another shop)
+      // can never be approved again for a different shop.
+      const dup = await client.query<{ claimed: boolean }>(
+        `SELECT (
+           EXISTS (SELECT 1 FROM billing_requests
+                    WHERE id <> $1 AND method = $2
+                      AND lower(txn_id) = lower($3) AND status = 'approved')
+           OR EXISTS (SELECT 1 FROM payment_slips
+                       WHERE shop_id <> $4 AND lower(transaction_id) = lower($3)
+                         AND status = 'confirmed')
+         ) AS claimed`,
+        [pending.id, pending.method, pending.txn_id, pending.shop_id]);
+      if (dup.rows[0]?.claimed) {
+        throw new BillingApprovalError(409,
+          "This transaction ID was already approved/confirmed for another shop. " +
+          "Verify the receiving account record before rejecting this claim.");
+      }
+      const { rows: subRows } = await client.query<SubscriptionLimits & {
+        shop_id: string;
+      }>(
+        `SELECT shop_id, status, cycle, base_included_channel, trial_ends_at,
+                current_period_end, paid_connections, paid_seats,
+                extras_expire_at, ai_paused, grace_ends_at
+           FROM shop_subscriptions WHERE shop_id = $1 FOR UPDATE`,
+        [pending.shop_id]);
+      const subscription = subRows[0] ?? null;
+
+      const validation = validateBillingAmount(pending.kind, pending.amount_mmk, {
+        paidConnections: paidConnections(subscription),
+        paidSeats: paidSeats(subscription),
+      });
+      if (!validation.ok) {
+        throw new BillingApprovalError(422,
+          `Claimed amount ${pending.amount_mmk.toLocaleString("en-US")} MMK does not ` +
+          `match pricing at approval time (expected exactly ` +
+          `${validation.expectation.expectedAmount.toLocaleString("en-US")} MMK: ` +
+          `${validation.expectation.breakdown}). Extras may have changed since ` +
+          `the claim was submitted. Reject it and ask the shop to resubmit.`,
+          validation.expectation.expectedAmount);
+      }
+      if ((pending.kind === "extra_connection" || pending.kind === "extra_seat")
+          && !isEntitled(subscription)) {
+        throw new BillingApprovalError(422,
+          "Extra connections/seats need a valid trial or paid plan first. " +
+          "Approving this alone would create a plan the shop did not pay for. " +
+          "Ask the shop to pay the base plan, then resubmit.");
+      }
+
       const { rows: claimedRows } = await client.query<BillingRequestRow>(
         `UPDATE billing_requests
             SET status = 'approved', reject_reason = $2,
@@ -217,23 +257,16 @@ export async function POST(request: NextRequest) {
       const billingRequest = claimedRows[0];
       if (!billingRequest) return null;
 
-      // payments.method only allows kpay/wavepay/cash; other billing
-      // methods (ayapay/bank/other) are recorded as cash with the real
-      // method kept in the note and on the billing request itself.
       const paymentMethod = ["kpay", "wavepay"].includes(billingRequest.method)
-        ? billingRequest.method
-        : "cash";
+        ? billingRequest.method : "cash";
       await client.query(
         `INSERT INTO payments (shop_id, amount_mmk, method, status, period, note)
          VALUES ($1, $2, $3, 'paid', $4, $5)`,
-        [
-          billingRequest.shop_id, billingRequest.amount_mmk, paymentMethod,
-          billingRequest.kind,
-          `txn ${billingRequest.txn_id} req ${billingRequest.id} method ${billingRequest.method}`,
-        ],
+        [billingRequest.shop_id, billingRequest.amount_mmk, paymentMethod,
+         billingRequest.kind,
+         `txn ${billingRequest.txn_id} req ${billingRequest.id} method ${billingRequest.method}`],
       );
-
-      const entitlement = await applyEntitlement(client, billingRequest);
+      const entitlement = await applyEntitlement(client, billingRequest, subscription);
       return { billingRequest, entitlement };
     });
 
@@ -246,8 +279,13 @@ export async function POST(request: NextRequest) {
     await safeAudit(actorEmail, "billing.approve", result.billingRequest, result.entitlement);
     return NextResponse.json({ ok: true, status: "approved", entitlement: result.entitlement });
   } catch (error) {
-    // Transaction rolled back: the request is still pending and no payment
-    // or entitlement was recorded.
+    if (error instanceof BillingApprovalError) {
+      return NextResponse.json(
+        { error: error.message,
+          ...(error.expectedAmount ? { expectedAmount: error.expectedAmount } : {}) },
+        { status: error.status },
+      );
+    }
     console.error("Billing approval failed:", error);
     return NextResponse.json(
       { error: "Approval failed and was rolled back to pending. Please try again." },
@@ -256,13 +294,25 @@ export async function POST(request: NextRequest) {
   }
 }
 
+class BillingApprovalError extends Error {
+  status: number;
+  expectedAmount?: number;
+  constructor(status: number, message: string, expectedAmount?: number) {
+    super(message);
+    this.status = status;
+    this.expectedAmount = expectedAmount;
+  }
+}
+
 type TxClient = PoolClient;
 
 async function applyEntitlement(
   client: TxClient,
   billingRequest: BillingRequestRow,
+  subscription: (SubscriptionLimits & { shop_id: string }) | null,
 ): Promise<Record<string, unknown>> {
   const { shop_id: shopId, kind, amount_mmk: amount } = billingRequest;
+  const now = new Date();
 
   if (kind === "ai_topup") {
     const packs = Math.max(1, Math.floor(amount / PRICING.topupPrice));
@@ -272,92 +322,71 @@ async function applyEntitlement(
        VALUES ($1, $2, $3, 'billing_request')`,
       [shopId, replies, amount],
     );
+    // A top-up alone never activates a plan; balance is usable once the
+    // shop has a valid trial/paid subscription.
     return { kind, repliesGranted: replies };
   }
 
-  const { rows: subRows } = await client.query<{
-    shop_id: string;
-    status: string;
-    cycle: string;
-    current_period_end: string | Date | null;
-    paid_connections: number | null;
-    paid_seats: number | null;
-    ai_paused: boolean | null;
-    grace_ends_at: string | Date | null;
-  }>(
-    `SELECT shop_id, status, cycle, current_period_end, paid_connections,
-            paid_seats, ai_paused, grace_ends_at
-       FROM shop_subscriptions
-      WHERE shop_id = $1
-      FOR UPDATE`,
-    [shopId],
-  );
-  const subscription = subRows[0] ?? null;
-
-  const now = new Date();
-  const patch: {
-    cycle?: string;
-    current_period_end?: Date;
-    ai_paused?: boolean;
-    grace_ends_at?: Date | null;
-    paid_connections?: number;
-    paid_seats?: number;
-  } = {};
-
-  if (kind === "monthly" || kind === "annual") {
-    // Extend from the current period end when it is still in the future so
-    // early renewal does not eat paid days; otherwise start from today.
-    const currentEnd = subscription?.current_period_end
-      ? new Date(subscription.current_period_end)
-      : null;
-    const base = currentEnd && currentEnd > now ? currentEnd : now;
-    patch.cycle = kind;
-    patch.current_period_end = addMonths(base, kind === "annual" ? 12 : 1);
-    patch.ai_paused = false;
-    patch.grace_ends_at = null;
-  } else if (kind === "extra_connection") {
-    patch.paid_connections = paidConnections(subscription) + 1;
-  } else if (kind === "extra_seat") {
-    patch.paid_seats = paidSeats(subscription) + 1;
+  if (kind === "extra_connection" || kind === "extra_seat") {
+    // Period-bound add-on: count +1 until the current trial/period end
+    // (annual plans: one month, matching the 10,000/5,000 monthly price;
+    // a later annual renewal charges extras for the year). Status and
+    // period are NOT changed — no free plan mint.
+    if (!subscription || !isEntitled(subscription, now)) {
+      throw new BillingApprovalError(422,
+        "Extra connections/seats need a valid trial or paid plan first.");
+    }
+    const periodEnd = subscription.status === "trial"
+      ? new Date(subscription.trial_ends_at as string)
+      : new Date(subscription.current_period_end as string);
+    const oneMonth = addMonths(now, 1);
+    const extrasExpireAt = subscription.cycle === "annual" && periodEnd > oneMonth
+      ? oneMonth : periodEnd;
+    const connections = paidConnections(subscription)
+      + (kind === "extra_connection" ? 1 : 0);
+    const seats = paidSeats(subscription) + (kind === "extra_seat" ? 1 : 0);
+    await client.query(
+      `UPDATE shop_subscriptions
+          SET paid_connections = $2, paid_seats = $3, extras_expire_at = $4
+        WHERE shop_id = $1`,
+      [shopId, connections, seats, extrasExpireAt],
+    );
+    return { kind, status: subscription.status, cycle: subscription.cycle,
+      paid_connections: connections, paid_seats: seats,
+      extras_expire_at: extrasExpireAt.toISOString() };
   }
 
-  const cycle = patch.cycle ?? subscription?.cycle ?? "monthly";
-  const periodEnd = patch.current_period_end
-    ?? (subscription?.current_period_end ? new Date(subscription.current_period_end) : null)
-    ?? addMonths(now, kind === "annual" ? 12 : 1);
-  const connections = patch.paid_connections ?? paidConnections(subscription);
-  const seats = patch.paid_seats ?? paidSeats(subscription);
-
+  // monthly / annual: exact amount (incl. current extras) was validated
+  // above. Extend from period end when still future; extras paid in
+  // this renewal stay live until the new period end.
+  const currentEnd = subscription?.current_period_end
+    ? new Date(subscription.current_period_end) : null;
+  const base = currentEnd && currentEnd > now ? currentEnd : now;
+  const periodEnd = addMonths(base, kind === "annual" ? 12 : 1);
+  const connections = paidConnections(subscription);
+  const seats = paidSeats(subscription);
   await client.query(
     `INSERT INTO shop_subscriptions
-       (shop_id, status, cycle, current_period_end, paid_connections,
-        paid_seats, ai_paused, grace_ends_at)
-     VALUES ($1, 'active', $2, $3, $4, $5, $6, $7)
+       (shop_id, status, cycle, base_included_channel, current_period_end,
+        paid_connections, paid_seats, extras_expire_at, ai_paused, grace_ends_at)
+     VALUES ($1, 'active', $2, $3, $4, $5, $6, $4, false, NULL)
      ON CONFLICT (shop_id) DO UPDATE SET
        status = 'active', cycle = EXCLUDED.cycle,
        current_period_end = EXCLUDED.current_period_end,
        paid_connections = EXCLUDED.paid_connections,
        paid_seats = EXCLUDED.paid_seats,
-       ai_paused = EXCLUDED.ai_paused,
-       grace_ends_at = EXCLUDED.grace_ends_at`,
-    [
-      shopId, cycle, periodEnd, connections, seats,
-      patch.ai_paused ?? subscription?.ai_paused ?? false,
-      patch.grace_ends_at !== undefined
-        ? patch.grace_ends_at
-        : subscription?.grace_ends_at ?? null,
-    ],
+       extras_expire_at = EXCLUDED.extras_expire_at,
+       ai_paused = false, grace_ends_at = NULL`,
+    [shopId, kind, subscription?.base_included_channel ?? "tiktok",
+     periodEnd, connections, seats],
   );
-
   return {
-    kind,
-    subscriptionId: shopId,
+    kind, subscriptionId: shopId,
     ...(subscription ? {} : { created: true }),
-    status: "active",
-    cycle,
+    status: "active", cycle: kind,
     current_period_end: periodEnd.toISOString(),
-    paid_connections: connections,
-    paid_seats: seats,
+    paid_connections: connections, paid_seats: seats,
+    extras_expire_at: periodEnd.toISOString(),
   };
 }
 

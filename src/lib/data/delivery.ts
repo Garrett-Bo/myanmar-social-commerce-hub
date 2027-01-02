@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
-import { requireShopMember } from '@/lib/auth/require';
+import { requireShopMember, requireShopOwner } from '@/lib/auth/require';
 import { MYANMAR_DELIVERY_MATRIX } from '@/lib/myanmar-townships';
 import type { DeliveryFee } from '@/types';
 
@@ -47,7 +47,7 @@ export async function listDeliveryFees(shopId: string): Promise<{ fees: Delivery
 
 export async function upsertDeliveryFee(fee: DeliveryFee): Promise<DeliveryFee> {
   if (!isDbConfigured()) return fee; // demo: local only
-  await requireShopMember(fee.shopId);
+  await requireShopOwner(fee.shopId); // delivery money settings: owner only
   const row = await queryOne<DeliveryFeeRow>(
     `INSERT INTO delivery_fees
        (shop_id, township, region, fee_mmk, cod_available, est_days, is_active)
@@ -67,7 +67,7 @@ export async function upsertDeliveryFee(fee: DeliveryFee): Promise<DeliveryFee> 
 /** Seed the shop's matrix from the built-in defaults (real mode only). */
 export async function seedDeliveryFees(shopId: string): Promise<void> {
   if (!isDbConfigured()) return;
-  await requireShopMember(shopId);
+  await requireShopOwner(shopId);
   for (const f of demoDeliveryFees(shopId)) {
     await query(
       `INSERT INTO delivery_fees

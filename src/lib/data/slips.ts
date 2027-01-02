@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
-import { requireShopMember } from '@/lib/auth/require';
+import { AuthError, requireShopMember } from '@/lib/auth/require';
 import type { PaymentSlip } from '@/types';
 
 /** True when DATABASE_URL is set (real mode, not demo). */
@@ -81,7 +81,12 @@ export async function setSlipStatus(
   );
   if (!slip) throw new Error('Slip not found');
   if (shopId && shopId !== slip.shop_id) throw new Error('Slip not found for this shop');
-  const { user } = await requireShopMember(slip.shop_id);
+  const { user, role } = await requireShopMember(slip.shop_id);
+  // Confirming/rejecting a payment slip is a money decision: owner only.
+  // Staff can still record slips (savePaymentSlip) for owner review.
+  if ((status === 'confirmed' || status === 'rejected') && role !== 'owner') {
+    throw new AuthError(403, 'Only the shop owner can confirm or reject payment slips.');
+  }
   await query(
     `UPDATE payment_slips
         SET status = $3,

@@ -1,7 +1,9 @@
 import { createHash, randomBytes } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { canAddSeat, paidSeats } from "@/lib/limits";
-import { AuthError, requireShopMember, requireUser } from "@/lib/auth/require";
+import { canAddSeat, effectiveSeats } from "@/lib/limits";
+import { AuthError, requireShopMember, requireVerifiedUser } from "@/lib/auth/require";
+import { checkRateLimits } from "@/lib/auth/rate-limit";
+import { readJsonOrNull } from "@/lib/http/request";
 import type { AuthUser } from "@/lib/auth/session";
 import { isDbConfigured, query, queryOne, withTransaction } from "@/lib/db/postgres";
 
@@ -94,13 +96,16 @@ async function seatUsage(shopId: string) {
   const row = await queryOne<{
     paid_seats: number | null;
     status: string | null;
+    trial_ends_at: string | Date | null;
+    extras_expire_at: string | Date | null;
     current_period_end: string | Date | null;
     ai_paused: boolean | null;
     grace_ends_at: string | Date | null;
     member_count: number;
     pending_count: number;
   }>(
-    `SELECT sub.paid_seats, sub.status, sub.current_period_end,
+    `SELECT sub.paid_seats, sub.status, sub.trial_ends_at, sub.extras_expire_at,
+            sub.current_period_end,
             sub.ai_paused, sub.grace_ends_at,
             (SELECT COUNT(*)::int FROM shop_members m
               WHERE m.shop_id = $1) AS member_count,
@@ -115,6 +120,8 @@ async function seatUsage(shopId: string) {
     ? {
         paid_seats: row.paid_seats,
         status: row.status,
+        trial_ends_at: row.trial_ends_at,
+        extras_expire_at: row.extras_expire_at,
         current_period_end: row.current_period_end,
         ai_paused: row.ai_paused,
         grace_ends_at: row.grace_ends_at,
@@ -126,21 +133,26 @@ async function seatUsage(shopId: string) {
     subscription,
     memberCount,
     pendingCount,
-    limit: paidSeats(subscription),
+    limit: effectiveSeats(subscription),
     used: memberCount + pendingCount,
   };
 }
 
 export async function POST(request: NextRequest) {
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
+  const body = await readJsonOrNull(request, 16 * 1024);
+  if (!body) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
   if (body.action === "accept") {
-    return acceptInvitation(String(body.token ?? "").trim());
+    try {
+      return await acceptInvitation(String(body.token ?? "").trim());
+    } catch (err) {
+      if (err instanceof AuthError) {
+        return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      throw err;
+    }
   }
   return createInvitation(request, body);
 }
@@ -168,6 +180,13 @@ async function createInvitation(
 
   const actor = await requireMember(shopId, ["owner"]);
   if (actor instanceof NextResponse) return actor;
+  const inviteLimit = checkRateLimits([
+    { key: `invite:shop:${shopId}`, limit: 20, windowMs: 60 * 60 * 1000 },
+  ]);
+  if (!inviteLimit.ok) {
+    return NextResponse.json({ error: "Too many invitations. Try again later." },
+      { status: 429, headers: { "Retry-After": String(inviteLimit.retryAfterSec) } });
+  }
 
   const existingMember = await queryOne<{ user_id: string }>(
     `SELECT m.user_id FROM shop_members m
@@ -203,37 +222,41 @@ async function createInvitation(
     );
   }
 
-  const usage = await seatUsage(shopId);
-  const check = canAddSeat(usage.subscription, usage.used);
-  if (!check.allowed) {
-    return NextResponse.json(
-      {
-        error: check.reason,
-        seatLimit: check.limit,
-        seatsUsed: check.used,
-        upgrade: "extra_seat",
-      },
-      { status: 403 },
-    );
-  }
-
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(
     Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000,
   );
 
+  // Seat check + insert in one transaction under a per-shop advisory
+  // lock, so parallel invites cannot race past the paid seat limit.
+  // Fail-closed: any error means no invitation is created.
   let invitation: {
     id: string; email: string; role: string;
     expires_at: string | Date; created_at: string | Date;
-  } | null;
+  } | null = null;
+  let seatError: NextResponse | null = null;
   try {
-    invitation = await queryOne(
-      `INSERT INTO shop_invitations
-         (shop_id, email, role, token_hash, invited_by, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, email, role, expires_at, created_at`,
-      [shopId, email, storedRole(role), hashToken(token), actor.userId, expiresAt],
-    );
+    invitation = await withTransaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`seats:${shopId}`]);
+      const usage = await seatUsage(shopId);
+      const check = canAddSeat(usage.subscription, usage.used);
+      if (!check.allowed) {
+        seatError = NextResponse.json(
+          { error: check.reason, seatLimit: check.limit,
+            seatsUsed: check.used, upgrade: "extra_seat" },
+          { status: 403 },
+        );
+        return null;
+      }
+      const { rows } = await client.query(
+        `INSERT INTO shop_invitations
+           (shop_id, email, role, token_hash, invited_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, email, role, expires_at, created_at`,
+        [shopId, email, storedRole(role), hashToken(token), actor.userId, expiresAt],
+      );
+      return rows[0] ?? null;
+    });
   } catch (err) {
     if ((err as { code?: string })?.code === "23505") {
       return NextResponse.json(
@@ -246,6 +269,7 @@ async function createInvitation(
       { status: 500 },
     );
   }
+  if (seatError) return seatError;
   if (!invitation) {
     return NextResponse.json(
       { error: "Could not create the invitation. Please try again." },
@@ -280,12 +304,15 @@ async function acceptInvitation(token: string) {
 
   let user: AuthUser;
   try {
-    user = await requireUser();
+    // Verified email required: pre-registering the invited email must
+    // not be enough to join the shop.
+    user = await requireVerifiedUser();
   } catch (err) {
     if (err instanceof AuthError) {
       return NextResponse.json(
-        { error: "Sign in with the invited email address to accept." },
-        { status: 401 },
+        { error: err.status === 403 ? err.message
+          : "Sign in with the invited email address to accept." },
+        { status: err.status },
       );
     }
     throw err;
@@ -348,6 +375,15 @@ async function acceptInvitation(token: string) {
   // Join + mark accepted atomically. shop_members roles are owner|staff,
   // so an "admin" invitation also joins as staff.
   await withTransaction(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))",
+      [`seats:${invitation.shop_id}`]);
+    if (!alreadyMember) {
+      const usage = await seatUsage(invitation.shop_id);
+      if (usage.memberCount >= usage.limit) {
+        throw new AuthError(403,
+          "This shop has no free seats right now. The owner needs to add a seat on the Billing page first.");
+      }
+    }
     await client.query(
       `INSERT INTO shop_members (user_id, shop_id, role)
        VALUES ($1, $2, 'staff')

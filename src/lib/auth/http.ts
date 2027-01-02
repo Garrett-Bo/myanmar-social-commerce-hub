@@ -15,7 +15,8 @@ export function demoModeResponse(): NextResponse | null {
 
 export async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
   try {
-    const body = await request.json();
+    const { readJsonLimited } = await import('@/lib/http/request');
+    const body = await readJsonLimited(request, 16 * 1024);
     return body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
   } catch {
     return {};

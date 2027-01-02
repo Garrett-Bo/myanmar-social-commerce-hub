@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { handleInboundMessage } from '@/lib/webhooks/process';
 import { sendTikTokMessage } from '@/lib/tiktok';
+import { BodyTooLargeError, readTextLimited } from '@/lib/http/request';
 
 
 // TikTok signing conventions vary by product/API version, so this is conservative:
@@ -29,7 +30,10 @@ export async function GET(req: NextRequest) {
   if (challenge) {
     // Do not echo arbitrary challenges: require matching verify token when configured,
     // and fail closed in production when it is not.
-    if (verifyToken ? providedToken === verifyToken : process.env.NODE_ENV !== 'production') {
+    const tokenOk = Boolean(verifyToken && providedToken
+      && Buffer.from(providedToken).length === Buffer.from(verifyToken).length
+      && timingSafeEqual(Buffer.from(providedToken), Buffer.from(verifyToken)));
+    if (verifyToken ? tokenOk : process.env.NODE_ENV !== 'production') {
       return new Response(challenge, { status: 200 });
     }
     return new Response('Forbidden', { status: 403 });
@@ -42,7 +46,15 @@ export async function GET(req: NextRequest) {
 // Payload uncertainty: TikTok event shapes vary by product/API version; field
 // extraction below is conservative and must be confirmed against the live app.
 export async function POST(req: NextRequest) {
-  const rawBody = await req.text();
+  let rawBody: string;
+  try {
+    rawBody = await readTextLimited(req, 256 * 1024);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    }
+    throw err;
+  }
   if (!verifyTikTokSignature(rawBody, req)) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
   }
@@ -55,9 +67,10 @@ export async function POST(req: NextRequest) {
       const channelIdentifier = body.data?.shop_id || body.shop_id || body.data?.channel_id || body.channel_id || body.data?.page_id || body.page_id || body.data?.app_key || body.app_key || '';
       const messageId = body.data?.message_id || body.message_id || body.data?.msg_id || undefined;
       if (rawText && channelIdentifier) {
+        const text = String(rawText).slice(0, 4000);
         const result = await handleInboundMessage({
           platform: 'tiktok', pageId: String(channelIdentifier), senderId: String(senderId),
-          platformMessageId: messageId ? String(messageId) : undefined, text: rawText,
+          platformMessageId: messageId ? String(messageId) : undefined, text,
           customerName: `TikTok Customer (${String(senderId).slice(-4)})`,
         });
         if (result) {

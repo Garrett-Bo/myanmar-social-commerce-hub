@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { queryOne } from '@/lib/db/postgres';
 import { DUMMY_PASSWORD_HASH, verifyPassword } from '@/lib/auth/password';
 import { createSession } from '@/lib/auth/session';
-import { checkRateLimit, clientIp } from '@/lib/auth/rate-limit';
+import { checkRateLimits, clientIp } from '@/lib/auth/rate-limit';
 import { demoModeResponse, jsonError, normalizeEmail, readJsonBody } from '@/lib/auth/http';
 
 export const runtime = 'nodejs';
@@ -17,15 +17,18 @@ export async function POST(request: Request) {
   const password = typeof body.password === 'string' ? body.password : '';
   if (!email || !password) return jsonError(400, 'Enter your email and password.');
 
-  const limit = checkRateLimit(`login:${clientIp(request)}:${email}`, 10, 15 * 60 * 1000);
+  const limit = checkRateLimits([
+    { key: `login:ip:${clientIp(request)}`, limit: 20, windowMs: 15 * 60 * 1000 },
+    { key: `login:email:${email}`, limit: 10, windowMs: 15 * 60 * 1000 },
+  ]);
   if (!limit.ok) {
     return jsonError(429, 'Too many attempts. Try again later.', {
       'Retry-After': String(limit.retryAfterSec),
     });
   }
 
-  const user = await queryOne<{ id: string; email: string; password_hash: string }>(
-    'SELECT id, email, password_hash FROM users WHERE email = $1',
+  const user = await queryOne<{ id: string; email: string; password_hash: string; email_verified_at: string | Date | null }>(
+    'SELECT id, email, password_hash, email_verified_at FROM users WHERE email = $1',
     [email],
   );
   // Always run scrypt (dummy hash when unknown) + one generic error, so the
@@ -37,5 +40,5 @@ export async function POST(request: Request) {
     userAgent: request.headers.get('user-agent'),
     ip: clientIp(request),
   });
-  return NextResponse.json({ user: { id: user.id, email: user.email } });
+  return NextResponse.json({ user: { id: user.id, email: user.email, emailVerified: Boolean(user.email_verified_at) } });
 }

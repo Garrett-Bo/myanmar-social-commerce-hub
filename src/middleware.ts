@@ -16,6 +16,7 @@ const PUBLIC_PATHS = [
   '/register',
   '/forgot-password',
   '/reset-password',
+  '/verify-email',
   '/pricing',
   '/invite',
   '/api/auth',
@@ -27,7 +28,17 @@ function isPublic(path: string): boolean {
 }
 
 export function middleware(request: NextRequest) {
-  if (!process.env.DATABASE_URL) return NextResponse.next();
+  if (!process.env.DATABASE_URL) {
+    // Demo preview is local/dev only. Production without a database is a
+    // misconfiguration: fail closed instead of opening demo/admin.
+    if (process.env.NODE_ENV === 'production') {
+      return new NextResponse(
+        'Server is not configured (DATABASE_URL missing).',
+        { status: 503 },
+      );
+    }
+    return NextResponse.next();
+  }
 
   const path = request.nextUrl.pathname;
   if (isPublic(path)) return NextResponse.next();

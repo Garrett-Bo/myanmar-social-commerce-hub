@@ -36,6 +36,36 @@ export async function requireUser(): Promise<AuthUser> {
 }
 
 /**
+ * Signed-in user with a VERIFIED email. Pre-registering someone else's
+ * email must not grant anything: admin access, accepting an invitation,
+ * creating a shop, and owner money/channel actions all require this.
+ */
+export async function requireVerifiedUser(): Promise<AuthUser> {
+  const user = await requireUser();
+  if (!user.emailVerified) {
+    throw new AuthError(403,
+      'Verify your email first — open the verification link we emailed you, ' +
+      'or request a new one from the verify-email page.');
+  }
+  return user;
+}
+
+/** Verified shop owner (money, channels, billing, payment settings). */
+export async function requireShopOwner(
+  shopId: string,
+): Promise<{ user: AuthUser; role: ShopRole }> {
+  const member = await requireShopMember(shopId);
+  if (member.role !== 'owner') {
+    throw new AuthError(403, 'Only the shop owner can do this.');
+  }
+  if (!member.user.emailVerified) {
+    throw new AuthError(403,
+      'Verify your email first — open the verification link we emailed you.');
+  }
+  return member;
+}
+
+/**
  * Signed-in user + role for shopId, or throws AuthError(401/403).
  * Admins do NOT implicitly pass: admin routes use requireAdmin() instead,
  * so shop data access stays membership-scoped.
@@ -64,9 +94,11 @@ export async function tryRequireShopMember(
   }
 }
 
-/** Signed-in admin (ADMIN_EMAILS) or throws AuthError(401/403). */
+/** Signed-in admin (ADMIN_EMAILS + verified email) or throws 401/403.
+ *  The allowlist alone is not enough: an unverified pre-registration of
+ *  an admin email must never become admin. */
 export async function requireAdmin(): Promise<AuthUser> {
-  const user = await requireUser();
+  const user = await requireVerifiedUser();
   if (!isAdminEmail(user.email)) throw new AuthError(403, 'Admin access required.');
   return user;
 }

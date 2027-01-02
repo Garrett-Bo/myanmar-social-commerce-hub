@@ -2,7 +2,7 @@ import 'server-only';
 
 import type { Product } from '@/types';
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
-import { requireShopMember } from '@/lib/auth/require';
+import { requireShopMember, requireShopOwner } from '@/lib/auth/require';
 import { db } from '@/lib/db';
 
 /**
@@ -158,6 +158,6 @@ export async function adjustProductStock(
 
 export async function deleteProduct(shopId: string, productId: string): Promise<void> {
   if (!isDbConfigured()) return; // demo store has no delete; caller removes locally
-  await requireShopMember(shopId);
+  await requireShopOwner(shopId);
   await query('DELETE FROM products WHERE id = $1 AND shop_id = $2', [productId, shopId]);
 }

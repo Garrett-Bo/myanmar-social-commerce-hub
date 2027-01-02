@@ -7,26 +7,16 @@ import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { rowToProduct, ProductRow } from '@/lib/data/products';
 import { createChatOrder } from '@/lib/data/orders';
 import { logReplyUsage } from '@/lib/ai/usage';
-import { aiBlockHoldingReply, aiBlockOwnerMessage, checkAiAllowance } from '@/lib/ai/allowance';
+import { aiBlockHoldingReply, aiBlockOwnerMessage, releaseAiReservation, reserveAiReply } from '@/lib/ai/allowance';
+import { checkRateLimits, clientIp } from '@/lib/auth/rate-limit';
+import { readJsonOrNull } from '@/lib/http/request';
+import { demoModeAllowed } from '@/lib/db/postgres';
 import { tryRuleReply } from '@/lib/ai/rule-reply';
 
 // Authorised by EITHER a signed-in shop member (body.shopId, checked
 // against shop_members) OR the trusted-server CHAT_API_KEY. The browser UI
 // must NOT embed CHAT_API_KEY; it uses the session path. Session path loads
 // the real shop/products from Postgres; API-key/demo keeps the mock shop.
-
-// Simple in-memory rate limit: 20 requests/minute/IP (per instance).
-const hits = new Map<string, { count: number; resetAt: number }>();
-function rateLimited(ip: string): boolean {
-  const now = Date.now();
-  const entry = hits.get(ip);
-  if (!entry || now > entry.resetAt) {
-    hits.set(ip, { count: 1, resetAt: now + 60_000 });
-    return false;
-  }
-  entry.count += 1;
-  return entry.count > 20;
-}
 
 function keyMatches(provided: string | null, expected: string): boolean {
   if (!provided) return false;
@@ -36,26 +26,62 @@ function keyMatches(provided: string | null, expected: string): boolean {
 }
 
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
-  if (rateLimited(ip)) {
-    return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 });
+  const ipLimit = checkRateLimits([
+    { key: `chat:ip:${clientIp(req)}`, limit: 30, windowMs: 60 * 1000 },
+  ]);
+  if (!ipLimit.ok) {
+    return NextResponse.json({ error: 'Rate limit exceeded' },
+      { status: 429, headers: { 'Retry-After': String(ipLimit.retryAfterSec) } });
   }
   try {
-    const { message, customerName, history, shopId, conversationId, idempotencyKey } = await req.json();
+    const body = await readJsonOrNull(req, 64 * 1024);
+    if (!body) return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    const { customerName, shopId, conversationId, idempotencyKey } = body as {
+      customerName?: string; shopId?: string; conversationId?: string;
+      idempotencyKey?: string;
+    };
+    const message = typeof body.message === 'string' ? body.message.slice(0, 4000) : '';
+    if (!message.trim()) {
+      return NextResponse.json({ error: 'message is required' }, { status: 400 });
+    }
+    const history = Array.isArray(body.history) ? body.history.slice(-20) : [];
+    if (shopId) {
+      const shopLimit = checkRateLimits([
+        { key: `chat:shop:${shopId}`, limit: 120, windowMs: 60 * 1000 },
+      ]);
+      if (!shopLimit.ok) {
+        return NextResponse.json({ error: 'Rate limit exceeded' },
+          { status: 429, headers: { 'Retry-After': String(shopLimit.retryAfterSec) } });
+      }
+    }
 
     const apiKey = process.env.CHAT_API_KEY;
-    const viaApiKey = Boolean(apiKey) && keyMatches(req.headers.get('x-api-key'), apiKey as string);
-    const viaSession = !viaApiKey && shopId && isDbConfigured() ? await tryRequireShopMember(shopId) : null;
-    if (!viaApiKey && !viaSession) {
+    const keyOk = Boolean(apiKey) && keyMatches(req.headers.get('x-api-key'), apiKey as string);
+    // CHAT_API_KEY is bound to ONE shop (CHAT_API_KEY_SHOP_ID) and goes
+    // through that shop's allowance/metering. In production an unbound
+    // key is disabled — it must never be unlimited free AI on mock data.
+    const boundShopId = process.env.CHAT_API_KEY_SHOP_ID?.trim();
+    const viaApiKey = keyOk && Boolean(boundShopId) && shopId === boundShopId
+      && isDbConfigured();
+    if (keyOk && !viaApiKey && process.env.NODE_ENV === 'production') {
+      return NextResponse.json(
+        { error: 'CHAT_API_KEY is not bound to this shop (set CHAT_API_KEY_SHOP_ID).' },
+        { status: 403 });
+    }
+    const viaDemoKey = keyOk && !viaApiKey && demoModeAllowed();
+    const viaSession = !viaApiKey && !viaDemoKey && shopId && isDbConfigured()
+      ? await tryRequireShopMember(shopId) : null;
+    if (!viaApiKey && !viaDemoKey && !viaSession) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const realShop = Boolean((viaSession || viaApiKey) && shopId);
 
     // Real mode (session member + shopId) loads that shop's products from
     // Postgres, shop_id-filtered; membership was checked above. Demo /
     // API-key mode keeps the mock shop/products.
     let shop = INITIAL_SHOP;
     let products = INITIAL_PRODUCTS;
-    if (viaSession && shopId) {
+    if (realShop && shopId) {
       const shopRow = await queryOne<{
         id: string; name: string; owner_email: string;
         kpay_number: string | null; kpay_name: string | null;
@@ -94,7 +120,7 @@ export async function POST(req: NextRequest) {
     // another shop (or a made-up one) simply does not resolve, so it can
     // neither pause the AI nor get linked to an order.
     let conversation: { id: string; platform: string; customer_platform_id: string } | null = null;
-    if (viaSession && shopId && conversationId) {
+    if (realShop && shopId && conversationId) {
       const conv = await queryOne<{
         id: string; platform: string; customer_platform_id: string;
         ai_paused: boolean; ai_status: string;
@@ -112,14 +138,17 @@ export async function POST(req: NextRequest) {
     // AI gate (never unlimited): overdue past grace, monthly 500 + top-up
     // allowance, then the daily cap. Zero-cost rule replies stay allowed
     // and do not count against the allowance (see lib/ai/allowance.ts).
-    if (viaSession && shopId) {
-      const allowance = await checkAiAllowance(shopId);
+    let reservationId: string | null = null;
+    if (realShop && shopId) {
+      const allowance = await reserveAiReply(shopId);
+      reservationId = allowance.reservationId ?? null;
       if (!allowance.allowed) {
         const rule = tryRuleReply({ message, shop, products,
           customerName: customerName || 'Customer' });
         const reply = rule ?? aiBlockHoldingReply(allowance.reason, shop.name);
         if (rule) {
-          void logReplyUsage(shopId, { aiSource: 'rule', aiProvider: 'rule', costMmk: 0 });
+          await logReplyUsage(shopId, { aiSource: 'rule', aiProvider: 'rule', costMmk: 0 })
+            .catch((e) => console.error('[chat] rule usage log failed', e));
         }
         return NextResponse.json({ capped: true, blocked: true, reason: allowance.reason,
           replyText: reply, replyTextMm: reply, aiSource: 'rule',
@@ -140,13 +169,13 @@ export async function POST(req: NextRequest) {
         ? (conversation.platform as 'facebook' | 'tiktok')
         : 'manual',
       senderPlatformId: conversation?.customer_platform_id
-        ?? (viaSession ? `member:${viaSession.user.id}` : 'chat-demo'),
+        ?? (viaSession ? `member:${viaSession.user.id}` : viaApiKey ? 'chat-api-key' : 'chat-demo'),
       // Real mode is the session-member path only: membership for shopId was
       // checked above, and the closure pins order creation to that shop.
       // The CHAT_API_KEY / no-DATABASE_URL path stays labelled demo — a
       // payload shopId is never trusted to create a real order.
-      orderPersistence: viaSession && shopId ? 'postgres' : 'demo',
-      persistOrder: viaSession && shopId
+      orderPersistence: realShop ? 'postgres' : 'demo',
+      persistOrder: realShop && shopId
         ? (draft) => createChatOrder(shopId, {
             ...draft,
             conversationId: conversation?.id,
@@ -157,8 +186,12 @@ export async function POST(req: NextRequest) {
         : undefined,
     });
 
-    if (viaSession && shopId) void logReplyUsage(shopId, response);
-    return NextResponse.json({ ...response, demo: !(viaSession && shopId) });
+    try {
+      if (realShop && shopId) await logReplyUsage(shopId, response);
+    } finally {
+      await releaseAiReservation(reservationId);
+    }
+    return NextResponse.json({ ...response, demo: !realShop });
   } catch (err) {
     console.error('Chat API Error:', err);
     return NextResponse.json({ error: 'Failed to process message' }, { status: 500 });

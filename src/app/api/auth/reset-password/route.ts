@@ -32,7 +32,9 @@ export async function POST(request: Request) {
   const record = await consumeAuthToken(token, 'password_reset');
   if (!record?.userId) return jsonError(400, 'This reset link is invalid or has expired.');
 
-  await query('UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2', [
+  // A reset link proves control of the inbox, so it also verifies email.
+  await query(
+    'UPDATE users SET password_hash = $1, email_verified_at = COALESCE(email_verified_at, now()), updated_at = now() WHERE id = $2', [
     await hashPassword(password),
     record.userId,
   ]);

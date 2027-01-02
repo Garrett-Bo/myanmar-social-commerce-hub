@@ -115,7 +115,7 @@ export async function sendFacebookMessage(
   }
 
   // 3. Live Meta Graph API Call
-  const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageAccessToken)}`;
+  const url = 'https://graph.facebook.com/v21.0/me/messages';
 
   try {
     const payload = {
@@ -131,6 +131,7 @@ export async function sendFacebookMessage(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${pageAccessToken}`,
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -193,13 +194,13 @@ export async function fetchFacebookConversations(
   }
 
   const target = pageId ? encodeURIComponent(pageId) : 'me';
-  const url = `https://graph.facebook.com/v21.0/${target}/conversations?fields=id,updated_time,snippet,senders&access_token=${encodeURIComponent(pageAccessToken)}`;
+  const url = `https://graph.facebook.com/v21.0/${target}/conversations?fields=id,updated_time,snippet,senders`;
 
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 3000);
 
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, headers: { Authorization: `Bearer ${pageAccessToken}` } });
     clearTimeout(timeoutId);
 
     if (!res.ok) {
@@ -248,13 +249,13 @@ export async function fetchFacebookThreadMessages(
     return getMockFacebookThreadMessages(threadId);
   }
 
-  const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(threadId)}/messages?fields=id,message,from,created_time&limit=25&access_token=${encodeURIComponent(pageAccessToken)}`;
+  const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(threadId)}/messages?fields=id,message,from,created_time&limit=25`;
 
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 3000);
 
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, headers: { Authorization: `Bearer ${pageAccessToken}` } });
     clearTimeout(timeoutId);
 
     if (!res.ok) {

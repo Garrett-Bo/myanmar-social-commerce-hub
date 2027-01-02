@@ -1,6 +1,8 @@
 import 'server-only';
 
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
+import { decryptSecret } from '@/lib/channels/secret-crypto';
+import { entitlementReason, type SubscriptionLimits } from '@/lib/limits';
 
 /**
  * Outbound channel sending (server-only).
@@ -94,10 +96,11 @@ async function sendMessenger(
   text: string,
 ): Promise<{ providerMessageId?: string }> {
   const res = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/me/messages?access_token=${encodeURIComponent(token)}`,
+    `https://graph.facebook.com/${GRAPH_VERSION}/me/messages`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
       body: JSON.stringify({
         recipient: { id: customerId },
         messaging_type: 'RESPONSE',
@@ -212,12 +215,33 @@ export async function sendOutbound(
       detail: `The ${platform} connection has no token stored. Reconnect it in Settings → Channels.`,
     };
   }
+  // Expired trial/subscription cannot send on connected channels either.
+  const subscription = await queryOne<SubscriptionLimits>(
+    `SELECT status, cycle, base_included_channel, trial_ends_at,
+            current_period_end, paid_connections, paid_seats,
+            extras_expire_at, ai_paused, grace_ends_at
+       FROM shop_subscriptions WHERE shop_id = $1`, [shopId]).catch(() => null);
+  const reason = entitlementReason(subscription);
+  if (reason) {
+    return { ok: false, platform, reason: 'provider_error', detail: reason };
+  }
+  let plainToken: string;
+  try {
+    plainToken = decryptSecret(channel.access_token) ?? '';
+  } catch (err) {
+    return { ok: false, platform, reason: 'missing_token',
+      detail: err instanceof Error ? err.message : 'Stored token cannot be read. Reconnect it.' };
+  }
+  if (!plainToken) {
+    return { ok: false, platform, reason: 'missing_token',
+      detail: `The ${platform} connection has no token stored. Reconnect it in Settings → Channels.` };
+  }
 
   try {
     const sent =
       platform === 'facebook'
-        ? await sendMessenger(channel.access_token, customerId, text)
-        : await sendTelegram(channel.access_token, customerId, text);
+        ? await sendMessenger(plainToken, customerId, text)
+        : await sendTelegram(plainToken, customerId, text);
 
     await markChannel(shopId, channel.id, {
       last_message_at: new Date().toISOString(),

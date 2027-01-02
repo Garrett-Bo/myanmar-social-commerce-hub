@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readJsonOrNull } from '@/lib/http/request';
 import { AuthError } from '@/lib/auth/require';
 import { listOrders, updateOrderStatus } from '@/lib/data/orders';
 import type { OrderStatus } from '@/types';
@@ -23,7 +24,7 @@ export async function GET(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const body = (await request.json().catch(() => ({}))) as {
+    const body = ((await readJsonOrNull(request, 64 * 1024)) ?? {}) as {
       shopId?: string; orderId?: string; status?: OrderStatus;
     };
     if (!body.shopId || !body.orderId || !body.status || !STATUSES.includes(body.status)) {

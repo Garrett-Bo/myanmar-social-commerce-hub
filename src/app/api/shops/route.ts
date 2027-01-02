@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { isDbConfigured, queryOne, withTransaction } from '@/lib/db/postgres';
-import { AuthError, requireShopMember, requireUser } from '@/lib/auth/require';
+import { AuthError, requireShopOwner, requireVerifiedUser } from '@/lib/auth/require';
+import { checkRateLimits } from '@/lib/auth/rate-limit';
+import { readJsonOrNull } from '@/lib/http/request';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,16 +37,39 @@ function demo() {
 export async function POST(request: Request) {
   if (!isDbConfigured()) return demo();
   try {
-    const user = await requireUser();
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const user = await requireVerifiedUser();
+    const limit = checkRateLimits([
+      { key: `shop-create:user:${user.id}`, limit: 5, windowMs: 24 * 60 * 60 * 1000 },
+    ]);
+    if (!limit.ok) {
+      return NextResponse.json({ error: 'Too many shop creations. Try again later.' },
+        { status: 429, headers: { 'Retry-After': String(limit.retryAfterSec) } });
+    }
+    const body = (await readJsonOrNull(request, 16 * 1024)) ?? {};
     const name = typeof body.name === 'string' ? body.name.trim() : '';
-    if (!name) return NextResponse.json({ error: 'Shop name is required.' }, { status: 400 });
+    if (!name || name.length > 120) {
+      return NextResponse.json({ error: 'Shop name is required (max 120 characters).' }, { status: 400 });
+    }
     const kpayNumber = typeof body.kpayNumber === 'string' && body.kpayNumber.trim()
       ? body.kpayNumber.trim() : null;
     const kpayName = typeof body.kpayName === 'string' && body.kpayName.trim()
       ? body.kpayName.trim() : null;
 
+    const maxShops = (() => { const n = Number(process.env.MAX_SHOPS_PER_USER ?? 3);
+      return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3; })();
     const shop = await withTransaction(async (client) => {
+      // Trial-abuse guard, inside the transaction with a per-user lock:
+      // cap owned shops, and only the FIRST owned shop gets a free trial.
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`shop-create:${user.id}`]);
+      const owned = await client.query<{ count: number }>(
+        `SELECT COUNT(*)::int AS count FROM shop_members
+          WHERE user_id = $1 AND role = 'owner'`, [user.id]);
+      const ownedCount = owned.rows[0]?.count ?? 0;
+      if (ownedCount >= maxShops) {
+        throw new AuthError(403,
+          `You already own ${ownedCount} shops (limit ${maxShops}). ` +
+          'Contact us if you need more shops on one account.');
+      }
       const inserted = await client.query(
         `INSERT INTO shops (name, owner_email, kpay_number, kpay_name)
          VALUES ($1, $2, $3, $4) RETURNING ${COLUMNS}`,
@@ -55,12 +80,23 @@ export async function POST(request: Request) {
         `INSERT INTO shop_members (user_id, shop_id, role) VALUES ($1, $2, 'owner')`,
         [user.id, row.id],
       );
-      await client.query(
-        `INSERT INTO shop_subscriptions (shop_id, status, cycle, base_included_channel, trial_ends_at)
-         VALUES ($1, 'trial', 'monthly', 'tiktok', now() + interval '14 days')
-         ON CONFLICT (shop_id) DO NOTHING`,
-        [row.id],
-      );
+      if (ownedCount === 0) {
+        await client.query(
+          `INSERT INTO shop_subscriptions (shop_id, status, cycle, base_included_channel, trial_ends_at)
+           VALUES ($1, 'trial', 'monthly', 'tiktok', now() + interval '14 days')
+           ON CONFLICT (shop_id) DO NOTHING`,
+          [row.id],
+        );
+      } else {
+        // Later shops start paused (no second free trial); paying a plan
+        // on the Billing page activates them.
+        await client.query(
+          `INSERT INTO shop_subscriptions (shop_id, status, cycle, base_included_channel)
+           VALUES ($1, 'paused', 'monthly', 'tiktok')
+           ON CONFLICT (shop_id) DO NOTHING`,
+          [row.id],
+        );
+      }
       return row;
     });
     return NextResponse.json({ shop }, { status: 201 });
@@ -78,11 +114,13 @@ const PATCHABLE: Record<string, string> = {
 export async function PATCH(request: Request) {
   if (!isDbConfigured()) return demo();
   try {
-    const body = (await request.json().catch(() => ({}))) as {
+    const body = (await readJsonOrNull<{
       shopId?: string; updates?: Record<string, unknown>;
-    };
+    }>(request, 16 * 1024)) ?? {};
     const shopId = typeof body.shopId === 'string' ? body.shopId : '';
-    await requireShopMember(shopId);
+    // Payment numbers / shop settings are owner-only; staff cannot
+    // redirect KPay/Wave money by editing the shop.
+    await requireShopOwner(shopId);
     const sets: string[] = [];
     const params: unknown[] = [shopId];
     for (const [key, column] of Object.entries(PATCHABLE)) {
