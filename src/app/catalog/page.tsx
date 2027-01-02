@@ -5,7 +5,9 @@ import { useAuth } from '@/context/auth-context';
 import { apiJson, apiPatch, apiPost } from '@/lib/client-api';
 import { Product } from '@/types';
 import { exportProductsToCsv, parseGoogleSheetCsv } from '@/lib/google-sheets';
-// CSV import/export only: there is no Google Sheets connection or live sync.
+// CSV import/export always works. Sheets API sync is env-gated server-side
+// (topic 40): the button below reports the honest disabled reason until
+// the deployment is configured with Google credentials.
 import { toBurmeseNumerals } from '@/lib/burmese-converter';
 import {
   Package,
@@ -26,6 +28,17 @@ export default function CatalogPage() {
   const [isImporting, setIsImporting] = useState(false);
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [search, setSearch] = useState('');
+  const [view, setView] = useState<'active' | 'low' | 'archived'>('active');
+  const [hasMore, setHasMore] = useState(false);
+  const [lowStockCount, setLowStockCount] = useState(0);
+  const [editing, setEditing] = useState<Product | null>(null);
+  const [editForm, setEditForm] = useState({
+    nameMm: '', nameEn: '', sku: '', category: '', priceMmk: '',
+    stockQuantity: '', imageUrl: '', variants: '', lowStockThreshold: '5',
+    description: '',
+  });
+  const [newVariants, setNewVariants] = useState('');
 
   // Form State
   const [newSku, setNewSku] = useState('');
@@ -40,8 +53,11 @@ export default function CatalogPage() {
     async function loadProducts() {
       setIsLoading(true); setLoadError(null);
       try {
-        const { products } = await apiJson<{ products: Product[] }>(`/api/products?shopId=${encodeURIComponent(currentShop.id)}`);
-        setProducts(products);
+        const data = await apiJson<{ products: Product[]; hasMore?: boolean; lowStockCount?: number }>(
+          `/api/products?shopId=${encodeURIComponent(currentShop.id)}&limit=50`);
+        setProducts(data.products);
+        setHasMore(Boolean(data.hasMore));
+        setLowStockCount(data.lowStockCount ?? 0);
       } catch (err) {
         setLoadError(err instanceof Error ? err.message : 'Failed to load products');
       } finally { setIsLoading(false); }
@@ -114,6 +130,7 @@ export default function CatalogPage() {
       stockQuantity: parseInt(newStock, 10) || 0,
       imageUrl: newImageUrl,
       isAvailable: parseInt(newStock, 10) > 0,
+      variants: newVariants.split(',').map((v) => v.trim()).filter(Boolean),
     };
 
     try {
@@ -145,6 +162,91 @@ export default function CatalogPage() {
       })
     );
   };
+
+  async function reload(nextView = view, nextSearch = search, append = false) {
+    const params = new URLSearchParams({
+      shopId: currentShop.id, limit: '50',
+      offset: append ? String(products.length) : '0' });
+    if (nextSearch.trim()) params.set('search', nextSearch.trim());
+    if (nextView === 'low') params.set('lowStock', '1');
+    if (nextView === 'archived') params.set('archived', 'only');
+    try {
+      const data = await apiJson<{ products: Product[]; hasMore?: boolean; lowStockCount?: number }>(
+        `/api/products?${params}`);
+      setProducts((prev) => append
+        ? [...prev, ...data.products.filter((x) => !prev.some((p) => p.id === x.id))]
+        : data.products);
+      setHasMore(Boolean(data.hasMore));
+      setLowStockCount(data.lowStockCount ?? 0);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load products');
+    }
+  }
+
+  function openEdit(prod: Product) {
+    setEditing(prod);
+    setEditForm({
+      nameMm: prod.nameMm, nameEn: prod.nameEn, sku: prod.sku,
+      category: prod.category, priceMmk: String(prod.priceMmk),
+      stockQuantity: String(prod.stockQuantity), imageUrl: prod.imageUrl ?? '',
+      variants: (prod.variants ?? []).join(', '),
+      lowStockThreshold: String(prod.lowStockThreshold ?? 5),
+      description: prod.description ?? '',
+    });
+  }
+
+  async function saveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    try {
+      const { product } = await apiPatch<{ product: Product }>('/api/products', {
+        shopId: currentShop.id, productId: editing.id,
+        updates: {
+          nameMm: editForm.nameMm, nameEn: editForm.nameEn, sku: editForm.sku,
+          category: editForm.category,
+          priceMmk: Number(editForm.priceMmk) || 0,
+          stockQuantity: Number(editForm.stockQuantity) || 0,
+          imageUrl: editForm.imageUrl,
+          variants: editForm.variants.split(',').map((v) => v.trim()).filter(Boolean),
+          lowStockThreshold: Number(editForm.lowStockThreshold) || 0,
+          description: editForm.description,
+        },
+      });
+      setProducts((prev) => prev.map((x) => (x.id === product.id ? product : x)));
+      setEditing(null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to save product');
+    }
+  }
+
+  async function archiveProduct(prod: Product, archived: boolean) {
+    try {
+      const { product } = await apiPatch<{ product: Product }>('/api/products', {
+        shopId: currentShop.id, productId: prod.id, updates: { archived } });
+      setProducts((prev) => view === 'archived' && !archived
+        ? prev.filter((x) => x.id !== prod.id)
+        : prev.map((x) => (x.id === product.id ? product : x)));
+      if (archived && view === 'active') {
+        setProducts((prev) => prev.filter((x) => x.id !== prod.id));
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to archive product');
+    }
+  }
+
+  async function deleteProduct(prod: Product) {
+    if (!window.confirm(`Delete ${prod.nameMm} permanently? Archive instead if it has order history.`)) return;
+    try {
+      const res = await fetch('/api/products', {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopId: currentShop.id, productId: prod.id }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Delete failed (owner only)');
+      setProducts((prev) => prev.filter((x) => x.id !== prod.id));
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to delete product');
+    }
+  }
 
   const handleExportCsv = () => {
     const csv = exportProductsToCsv(products);
@@ -208,25 +310,66 @@ export default function CatalogPage() {
           <p className="text-xs text-slate-700 bg-white border border-slate-200 rounded-xl px-3 py-2">{importMessage}</p>
         )}
 
-        {/* Honest CSV panel: no Google Sheets connection exists */}
+        {/* Spreadsheet panel: CSV always; Sheets sync only when the
+            deployment has Google credentials configured (topic 40). */}
         <div className="bg-white border border-slate-200 p-4 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
               <FileSpreadsheet className="w-5 h-5" />
             </div>
             <div>
-              <p className="font-bold text-slate-900">Spreadsheet data: CSV import / export only</p>
+              <p className="font-bold text-slate-900">Spreadsheet data: CSV, plus Sheets sync when configured</p>
               <p className="text-slate-600">
-                Google Sheets is not connected and there is no live sync. Export a CSV, edit it in
-                Sheets or Excel, then Import CSV to add those products here. Editing a sheet does
-                not update this catalog by itself.
+                Export a CSV, edit it in Sheets or Excel, then Import CSV to add those products
+                here. One-way Google Sheets sync also exists, but only works after the
+                deployment owner configures Google credentials and this shop's Sheet ID;
+                until then the sync button says exactly that instead of pretending.
               </p>
             </div>
           </div>
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 shrink-0">
-            Not connected
-          </span>
+          <button
+            type="button"
+            disabled={isDemo}
+            onClick={async () => {
+              try {
+                const r = await apiPost<{ upserted: number }>(
+                  '/api/catalog/sheets-sync', { shopId: currentShop.id });
+                setImportMessage(`Sheets sync done: ${r.upserted} products updated.`);
+              } catch (err) {
+                setImportMessage(err instanceof Error ? err.message : 'Sheets sync failed.');
+              }
+            }}
+            className="min-h-11 px-4 rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold disabled:opacity-50 shrink-0"
+          >
+            Sync from Google Sheets
+          </button>
         </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row gap-2">
+          <input value={search} onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && void reload(view, search)}
+            placeholder="Search name, SKU, category…"
+            className="min-h-11 flex-1 rounded-lg border border-slate-300 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+          <button type="button" onClick={() => void reload(view, search)}
+            className="min-h-11 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white">Search</button>
+          <div className="flex gap-1 text-sm font-medium">
+            {([['active', 'Active'], ['low', `Low stock (${lowStockCount})`],
+               ['archived', 'Archived']] as const).map(([key, label]) => (
+              <button key={key} type="button"
+                onClick={() => { setView(key); void reload(key, search); }}
+                className={`min-h-11 rounded-lg px-3 ${view === key
+                  ? 'bg-amber-600 text-white font-semibold'
+                  : 'border border-slate-300 text-slate-700'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {lowStockCount > 0 && view === 'active' && (
+          <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+            {lowStockCount} product{lowStockCount === 1 ? '' : 's'} at or below the low-stock threshold.
+          </p>
+        )}
 
         {/* Product Cards Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -321,12 +464,78 @@ export default function CatalogPage() {
                     </button>
                   </div>
                 </div>
+                {(prod.variants ?? []).length > 0 && (
+                  <p className="mt-2 flex flex-wrap gap-1">
+                    {(prod.variants ?? []).map((v) => (
+                      <span key={v} className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">{v}</span>
+                    ))}
+                  </p>
+                )}
+                {prod.stockQuantity <= (prod.lowStockThreshold ?? 5) && !prod.archivedAt && (
+                  <p className="mt-2 text-[11px] font-bold text-amber-800">
+                    Low stock — at or below {prod.lowStockThreshold ?? 5}
+                  </p>
+                )}
+                <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-3">
+                  <button type="button" onClick={() => openEdit(prod)}
+                    className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700">Edit</button>
+                  {prod.archivedAt ? (
+                    <button type="button" onClick={() => void archiveProduct(prod, false)}
+                      className="min-h-11 rounded-lg border border-emerald-300 px-3 text-xs font-semibold text-emerald-700">Restore</button>
+                  ) : (
+                    <button type="button" onClick={() => void archiveProduct(prod, true)}
+                      className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700">Archive</button>
+                  )}
+                  <button type="button" onClick={() => void deleteProduct(prod)}
+                    className="min-h-11 rounded-lg border border-red-300 px-3 text-xs font-semibold text-red-700">Delete</button>
+                </div>
               </div>
             </div>
           ))}
         </div>
       </div>
 
+
+      {hasMore && (
+        <button type="button" onClick={() => void reload(view, search, true)}
+          className="min-h-11 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700">
+          Load more products
+        </button>
+      )}
+
+      {editing && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form onSubmit={saveEdit}
+            className="bg-white w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-5 space-y-3 text-sm">
+            <h3 className="font-bold text-slate-900">Edit product</h3>
+            {([
+              ['nameMm', 'Name (Burmese)'], ['nameEn', 'Name (English)'],
+              ['sku', 'SKU'], ['category', 'Category'],
+              ['priceMmk', 'Price MMK'], ['stockQuantity', 'Stock'],
+              ['imageUrl', 'Image URL (https://…)'],
+              ['variants', 'Variants (comma separated, e.g. Red-M, Black-L)'],
+              ['lowStockThreshold', 'Low-stock alert at'],
+              ['description', 'Description'],
+            ] as const).map(([key, label]) => (
+              <label key={key} className="block">
+                <span className="text-xs font-semibold text-slate-600">{label}</span>
+                <input value={editForm[key]}
+                  onChange={(e) => setEditForm({ ...editForm, [key]: e.target.value })}
+                  className="w-full min-h-11 px-3 border border-slate-300 rounded-lg text-sm" />
+              </label>
+            ))}
+            <p className="text-xs text-slate-500">
+              Image upload storage is not wired yet — paste an image URL hosted
+              elsewhere. Nothing is uploaded to ShweShop.
+            </p>
+            <div className="flex gap-2">
+              <button className="min-h-11 rounded-lg bg-amber-600 px-4 font-semibold text-white">Save</button>
+              <button type="button" onClick={() => setEditing(null)}
+                className="min-h-11 rounded-lg border border-slate-300 px-4 font-semibold text-slate-700">Cancel</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Add Product Modal */}
       {showAddModal && (
@@ -428,6 +637,20 @@ export default function CatalogPage() {
                   onChange={(e) => setNewImageUrl(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
                 />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Variants (comma separated)
+                </label>
+                <input type="text" value={newVariants}
+                  onChange={(e) => setNewVariants(e.target.value)}
+                  placeholder="Red-M, Black-L"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none" />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Image is a URL only for now — upload storage is not wired, so
+                  host the image elsewhere and paste its https URL.
+                </p>
               </div>
 
               <div className="pt-3 border-t border-slate-200 flex justify-end space-x-2">

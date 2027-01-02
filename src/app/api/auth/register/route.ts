@@ -19,7 +19,7 @@ export async function POST(request: Request) {
 
   const body = await readJsonBody(request);
   const email = normalizeEmail(body.email);
-  const password = validatePassword(body.password);
+  const password = validatePassword(body.password, email);
   if (!email) return jsonError(400, 'Enter a valid email address.');
   if (!password) return jsonError(400, PASSWORD_RULE_MESSAGE);
 

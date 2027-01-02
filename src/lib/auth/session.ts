@@ -11,7 +11,20 @@ import { sha256Hex, sign, verifySignature } from './secret';
  * is always checked server-side here.
  */
 export const SESSION_COOKIE = 'shweshop_session';
-export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days absolute
+/**
+ * Idle timeout (topic 39): a session unused for this long is revoked
+ * even inside the 30-day absolute window. Default 7 days so sellers are
+ * not logged out mid-week; override with SESSION_IDLE_TIMEOUT_HOURS.
+ * Tracked via sessions.last_seen_at (migration 012), updated at most
+ * once per 15 minutes per session to avoid a write per request.
+ */
+export function sessionIdleTimeoutMs(): number {
+  const hours = Number(process.env.SESSION_IDLE_TIMEOUT_HOURS ?? 7 * 24);
+  return Number.isFinite(hours) && hours >= 1
+    ? hours * 60 * 60 * 1000
+    : 7 * 24 * 60 * 60 * 1000;
+}
 
 export interface AuthUser {
   id: string;
@@ -35,12 +48,17 @@ function toUser(row: UserRow): AuthUser {
 }
 
 function cookieOptions(expires: Date) {
+  // Cookie flags reviewed (topic 39): httpOnly (no JS access), Secure in
+  // production, SameSite=Lax (invite/verify links from email still work;
+  // Strict would break those top-level navigations), Path=/, no Domain
+  // (host-only). __Host- prefix is not used because dev runs on http.
   return {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'lax' as const,
     path: '/',
     expires,
+    priority: 'high' as const,
   };
 }
 
@@ -52,8 +70,8 @@ export async function createSession(
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
   await query(
-    `INSERT INTO sessions (user_id, token_hash, expires_at, user_agent, ip)
-     VALUES ($1, $2, $3, $4, $5)`,
+    `INSERT INTO sessions (user_id, token_hash, expires_at, user_agent, ip, last_seen_at)
+     VALUES ($1, $2, $3, $4, $5, now())`,
     [userId, sha256Hex(token), expiresAt, meta.userAgent ?? null, meta.ip ?? null],
   );
   const cookieStore = await cookies();
@@ -79,17 +97,30 @@ export async function getUserFromCookieValue(
   if (!isDbConfigured()) return null; // demo mode: no real sessions
   const token = parseSessionCookie(value);
   if (!token) return null;
-  const row = await queryOne<UserRow & { session_id: string; expires_at: Date | string }>(
-    `SELECT u.id, u.email, u.created_at, u.email_verified_at, s.id AS session_id, s.expires_at
+  const row = await queryOne<UserRow & { session_id: string; expires_at: Date | string; last_seen_at?: Date | string | null }>(
+    `SELECT u.id, u.email, u.created_at, u.email_verified_at, s.id AS session_id, s.expires_at, s.last_seen_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1`,
     [sha256Hex(token)],
   );
   if (!row) return null;
-  if (new Date(row.expires_at).getTime() <= Date.now()) {
+  const now = Date.now();
+  if (new Date(row.expires_at).getTime() <= now) {
     await query('DELETE FROM sessions WHERE id = $1', [row.session_id]).catch(() => undefined);
     return null;
+  }
+  // Idle timeout. Rows predating migration 012 have last_seen_at NULL;
+  // treat those as seen now (first request stamps them) instead of
+  // logging everyone out on deploy.
+  const lastSeen = row.last_seen_at ? new Date(row.last_seen_at).getTime() : now;
+  if (now - lastSeen > sessionIdleTimeoutMs()) {
+    await query('DELETE FROM sessions WHERE id = $1', [row.session_id]).catch(() => undefined);
+    return null;
+  }
+  if (now - lastSeen > 15 * 60 * 1000) {
+    await query('UPDATE sessions SET last_seen_at = now() WHERE id = $1', [row.session_id])
+      .catch(() => undefined);
   }
   return toUser(row);
 }

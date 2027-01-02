@@ -33,6 +33,22 @@ type Rows = {
   conversations: ConversationRow[];
   aiUsage: AiUsageRow[];
   orders: OrderRow[];
+  summary?: {
+    conversations: number; orders: number; confirmed: number;
+    delivered: number; revenueMmk: number; aiReplies: number;
+    repeatCustomers: number; customers: number;
+  } | null;
+  compare?: {
+    previous: { revenueMmk: number; orders: number; conversations: number };
+    changePct: { revenueMmk: number | null; orders: number | null;
+                 conversations: number | null };
+  } | null;
+  byChannel?: { platform: string; orders: number; revenue_mmk: number | string }[];
+  byPayment?: { payment_method: string; orders: number; revenue_mmk: number | string }[];
+  funnel?: {
+    conversations: number; orders: number; confirmed: number; delivered: number;
+    conversationToOrderPct: number | null; orderToConfirmedPct: number | null;
+  } | null;
 };
 
 type LoadState =
@@ -44,6 +60,12 @@ type LoadState =
 export default function AnalyticsPage() {
   const { currentShop, isDemo } = useAuth();
   const [state, setState] = useState<LoadState>({ kind: "loading" });
+  const [from, setFrom] = useState(() =>
+    new Date(Date.now() - 29 * 86400_000).toISOString().slice(0, 10));
+  const [to, setTo] = useState(() =>
+    new Date(Date.now() + 86400_000).toISOString().slice(0, 10));
+  const [compare, setCompare] = useState(true);
+  const [rangeKey, setRangeKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,9 +82,10 @@ export default function AnalyticsPage() {
 
       setState({ kind: "loading" });
       try {
-        const rows = await apiJson<Rows>(
-          `/api/analytics?shopId=${encodeURIComponent(currentShop.id)}&days=${WINDOW_DAYS}`,
-        );
+        const params = new URLSearchParams({
+          shopId: currentShop.id, from, to,
+          ...(compare ? { compare: "1" } : {}) });
+        const rows = await apiJson<Rows>(`/api/analytics?${params}`);
         if (cancelled) return;
         setState({ kind: "ready", rows });
       } catch (err) {
@@ -78,17 +101,43 @@ export default function AnalyticsPage() {
     return () => {
       cancelled = true;
     };
-  }, [currentShop?.id, isDemo]);
+  }, [currentShop?.id, isDemo, rangeKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <main className="mx-auto w-full max-w-3xl px-4 py-6 text-slate-900">
       <header className="mb-5">
         <h1 className="text-xl font-semibold tracking-tight">Analytics</h1>
         <p className="mt-1 text-sm text-slate-500">
-          Last {WINDOW_DAYS} days
+          {from} to {to}
           {currentShop?.name ? ` · ${currentShop.name}` : ""}. Revenue counts
-          confirmed and shipped orders only.
+          confirmed, shipped and delivered orders only.
         </p>
+        {!isDemo && currentShop?.id && (
+          <div className="mt-3 flex flex-wrap items-end gap-2">
+            <label className="text-xs font-semibold text-slate-600">From
+              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)}
+                className="mt-1 block min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-sm" />
+            </label>
+            <label className="text-xs font-semibold text-slate-600">To (exclusive)
+              <input type="date" value={to} onChange={(e) => setTo(e.target.value)}
+                className="mt-1 block min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-sm" />
+            </label>
+            <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
+              <input type="checkbox" checked={compare}
+                onChange={(e) => setCompare(e.target.checked)}
+                className="h-5 w-5 accent-amber-600" />
+              Compare previous period
+            </label>
+            <button type="button" onClick={() => setRangeKey((k) => k + 1)}
+              className="min-h-11 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white">
+              Apply
+            </button>
+            <a href={`/api/analytics?shopId=${encodeURIComponent(currentShop.id)}&from=${from}&to=${to}&format=csv`}
+              className="inline-flex min-h-11 items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700">
+              Export daily CSV
+            </a>
+          </div>
+        )}
         {isDemo && (
           <p className="mt-3 inline-block rounded-md bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-900">
             {DEMO_LABEL}
@@ -167,7 +216,7 @@ function Dashboard({ rows }: { rows: Rows }) {
       icon: Banknote,
       label: "Revenue",
       value: formatMmk(summary.revenueMmk),
-      hint: "confirmed + shipped",
+      hint: "confirmed + shipped + delivered",
     },
     {
       icon: Percent,
@@ -182,7 +231,7 @@ function Dashboard({ rows }: { rows: Rows }) {
         summary.averageOrderMmk === null
           ? "—"
           : formatMmk(summary.averageOrderMmk),
-      hint: "confirmed + shipped",
+      hint: "confirmed + shipped + delivered",
     },
   ];
 
@@ -343,6 +392,68 @@ function Dashboard({ rows }: { rows: Rows }) {
           </div>
         )}
       </section>
+
+      {(rows.byChannel || rows.byPayment || rows.funnel) && (
+        <section aria-label="Breakdowns" className="space-y-4">
+          <h2 className="text-sm font-semibold">Channel, payment &amp; funnel</h2>
+          {rows.compare && (
+            <p className="text-sm text-slate-600">
+              vs previous period: revenue{" "}
+              <strong>{rows.compare.changePct.revenueMmk === null
+                ? "—" : `${rows.compare.changePct.revenueMmk.toFixed(1)}%`}</strong>
+              {" · "}orders{" "}
+              <strong>{rows.compare.changePct.orders === null
+                ? "—" : `${rows.compare.changePct.orders.toFixed(1)}%`}</strong>
+              {" · "}conversations{" "}
+              <strong>{rows.compare.changePct.conversations === null
+                ? "—" : `${rows.compare.changePct.conversations.toFixed(1)}%`}</strong>
+            </p>
+          )}
+          {rows.summary && (
+            <p className="text-sm text-slate-600">
+              Repeat customers: <strong>{rows.summary.repeatCustomers}</strong>
+              {" of "}{rows.summary.customers} customers ordered more than once
+              in this range.
+            </p>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">By channel</h3>
+              {(rows.byChannel ?? []).length === 0
+                ? <p className="mt-2 text-sm text-slate-500">No orders yet.</p>
+                : (rows.byChannel ?? []).map((r) => (
+                  <p key={r.platform} className="mt-1.5 flex justify-between text-sm capitalize">
+                    <span>{r.platform} · {r.orders} orders</span>
+                    <span className="font-semibold">{formatMmk(Number(r.revenue_mmk))}</span>
+                  </p>))}
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">By payment</h3>
+              {(rows.byPayment ?? []).length === 0
+                ? <p className="mt-2 text-sm text-slate-500">No orders yet.</p>
+                : (rows.byPayment ?? []).map((r) => (
+                  <p key={r.payment_method} className="mt-1.5 flex justify-between text-sm uppercase">
+                    <span>{r.payment_method} · {r.orders} orders</span>
+                    <span className="font-semibold">{formatMmk(Number(r.revenue_mmk))}</span>
+                  </p>))}
+            </div>
+          </div>
+          {rows.funnel && (
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-sm space-y-1.5">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Funnel</h3>
+              <p>Conversations <strong>{rows.funnel.conversations}</strong>
+                {" → "}Orders <strong>{rows.funnel.orders}</strong>
+                {rows.funnel.conversationToOrderPct !== null
+                  && ` (${rows.funnel.conversationToOrderPct.toFixed(1)}%)`}</p>
+              <p>Orders <strong>{rows.funnel.orders}</strong>
+                {" → "}Confirmed <strong>{rows.funnel.confirmed}</strong>
+                {rows.funnel.orderToConfirmedPct !== null
+                  && ` (${rows.funnel.orderToConfirmedPct.toFixed(1)}%)`}
+                {" → "}Delivered <strong>{rows.funnel.delivered}</strong></p>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

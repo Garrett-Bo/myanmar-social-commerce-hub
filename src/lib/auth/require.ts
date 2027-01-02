@@ -1,4 +1,4 @@
-import { queryOne } from '@/lib/db/postgres';
+import { query, queryOne } from '@/lib/db/postgres';
 import { getCurrentUser, type AuthUser } from './session';
 
 /**
@@ -80,6 +80,13 @@ export async function requireShopMember(
     [user.id, shopId],
   );
   if (!row) throw new AuthError(403, 'You are not a member of this shop.');
+  // Last-active for the team list (29), throttled to one write / 5 min
+  // and best-effort so a pre-011 database never breaks shop access.
+  void query(
+    `UPDATE users SET last_active_at = now()
+      WHERE id = $1 AND (last_active_at IS NULL
+        OR last_active_at < now() - interval '5 minutes')`, [user.id],
+  ).catch(() => undefined);
   return { user, role: row.role };
 }
 

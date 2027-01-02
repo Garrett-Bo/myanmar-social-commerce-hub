@@ -59,7 +59,7 @@ export default function ResetPasswordPage() {
               <span className="text-xs font-semibold text-slate-600">New password</span>
               <input type="password" required minLength={8} autoComplete="new-password"
                 value={password} onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 8 characters" className={inputCls} />
+                placeholder="At least 10 characters, not a common password" className={inputCls} />
             </label>
             <label className="block">
               <span className="text-xs font-semibold text-slate-600">Confirm password</span>

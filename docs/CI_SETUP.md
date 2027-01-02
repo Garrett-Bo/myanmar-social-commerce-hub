@@ -48,13 +48,15 @@ jobs:
       - run: npm run db:migrate
       - run: npm run db:migrate
       - run: npm run db:migrate -- --status
+      - run: npm run test:integration
       - run: npm run db:seed
       - run: npm run build
 ```
 
 4. Commit to main. CI then runs on every push to main and every PR:
-   install, typecheck, lint, tests, migrations twice (idempotency),
-   migration status, seed, and a production build.
+   install, typecheck, lint, unit + script tests, migrations twice
+   (idempotency), migration status, Postgres integration smoke test
+   (migration 011 objects), seed, and a production build.
 
 Notes:
 - `npm ci` needs `package-lock.json` committed and in sync. Run

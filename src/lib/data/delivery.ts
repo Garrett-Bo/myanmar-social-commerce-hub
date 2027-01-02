@@ -78,3 +78,38 @@ export async function seedDeliveryFees(shopId: string): Promise<void> {
     );
   }
 }
+
+/** Delete a fee row (26). Owner only, like other delivery money settings. */
+export async function deleteDeliveryFee(shopId: string, feeId: string): Promise<void> {
+  if (!isDbConfigured()) return; // demo: caller removes locally
+  await requireShopOwner(shopId);
+  await query('DELETE FROM delivery_fees WHERE id = $1 AND shop_id = $2', [feeId, shopId]);
+}
+
+/** Riders (26): shop rider list for assignment on the rider sheet. */
+export async function listRiders(shopId: string) {
+  if (!isDbConfigured()) return { riders: [], demo: true };
+  await requireShopMember(shopId);
+  const riders = await query(
+    `SELECT id, name, phone, is_active, created_at FROM riders
+      WHERE shop_id = $1 AND is_active = true ORDER BY name ASC`, [shopId]);
+  return { riders, demo: false };
+}
+
+export async function createRider(shopId: string, name: string, phone?: string) {
+  if (!isDbConfigured()) throw new Error('Demo mode: riders need a configured database.');
+  await requireShopOwner(shopId);
+  return queryOne(
+    `INSERT INTO riders (shop_id, name, phone) VALUES ($1, $2, $3)
+     ON CONFLICT (shop_id, name, phone) DO UPDATE SET is_active = true
+     RETURNING id, name, phone, is_active, created_at`,
+    [shopId, name.trim().slice(0, 120), phone?.trim().slice(0, 40) || null]);
+}
+
+export async function deactivateRider(shopId: string, riderId: string): Promise<void> {
+  if (!isDbConfigured()) return;
+  await requireShopOwner(shopId);
+  await query(
+    'UPDATE riders SET is_active = false WHERE id = $1 AND shop_id = $2',
+    [riderId, shopId]);
+}

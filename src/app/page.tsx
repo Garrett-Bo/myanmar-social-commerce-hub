@@ -2,10 +2,11 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/context/auth-context';
-import { db } from '@/lib/db';
+import { demoDb as db } from '@/lib/demo/demo-db';
 import { getEphemeralConversations, getEphemeralMessages } from '@/lib/store';
 import { apiJson, apiPost } from '@/lib/client-api';
 import { SlipPanel } from '@/components/slip-panel';
+import { CustomerContext } from '@/components/customer-context';
 import { Conversation, Message, Product } from '@/types';
 import { processCustomerMessage } from '@/lib/gemini-agent';
 import { normalizeBurmese, toBurmeseNumerals } from '@/lib/burmese-converter';
@@ -26,69 +27,9 @@ import {
   Info,
 } from 'lucide-react';
 import { FacebookIcon, TikTokIcon } from '@/components/icons';
-
-const BURMESE_QUICK_REPLIES = [
-  { label: 'ဆီရမ် ဈေးဘယ်လောက်လဲ', query: 'Serum ဈေးဘယ်လောက်လဲရှင့်? instock ရှိလား?' },
-  { label: 'စမ်းချောင်း ပို့ခ ဘယ်လောက်လဲ', query: 'စမ်းချောင်းမြို့နယ် ပို့ခ ဘယ်လောက်ကျမလဲ?' },
-  { label: 'KPay နဲ့ ရှင်းမယ်', query: 'Lip tint ၁ ဘူး KPay နဲ့ ဝယ်ပါမယ်' },
-  { label: 'COD ရလား', query: 'ပစ္စည်းရောက်မှ ငွေချေ (COD) ရလားခင်ဗျာ?' },
-  { label: 'မန္တလေး ကားဂိတ်ပို့', query: 'မန္တလေး ကားဂိတ်ကနေ ပို့ပေးလို့ရမလား?' },
-];
-
-const SIMULATOR_PERSONAS = [
-  {
-    name: 'Ma Thiri San',
-    nameMm: 'မသီရိစံ',
-    township: 'Sanchaung',
-    channel: 'facebook' as const,
-    presetQuery: 'Serum နဲ့ lip tint စမ်းချောင်းကို ပို့ခဘယ်လောက်ကျမလဲ? KPay နဲ့ ဝယ်ချင်လို့ပါ',
-    badge: 'Yangon COD',
-  },
-  {
-    name: 'Ko Min Min',
-    nameMm: 'ကိုမင်းမင်း',
-    township: 'Chanayethazan',
-    channel: 'tiktok' as const,
-    presetQuery: 'ေလာင္ဂ်ီ ၂ ထည္ မႏၲေလး ခ်မ္းေအးသာစံကို ပို႔ေပးပါ KPay နဲ႔ခ်င္ပါတယ္',
-    badge: 'Mandalay Zawgyi',
-  },
-  {
-    name: 'Ma Nan Hsai',
-    nameMm: 'မနန်းဆိုင်',
-    township: 'Taunggyi',
-    channel: 'tiktok' as const,
-    presetQuery: 'Vintage bag တောင်ကြီးကို ကားဂိတ်ကနေ ပို့ပေးလို့ရမလား? KPay နဲ့ ရှင်းပါမယ်',
-    badge: 'Highway Bus Gate',
-  },
-];
-
-function BurmeseVoucherPreview({ content }: { content: string }) {
-  const hasVoucher = content.includes('ဘောက်ချာ') || (content.includes('အော်ဒါ') && content.includes('MMK'));
-  if (!hasVoucher) return null;
-
-  return (
-    <div className="mt-3 p-3.5 rounded-lg receipt-paper text-xs text-slate-800">
-      <div className="flex items-center justify-between border-b border-dashed border-slate-300 pb-2 mb-2">
-        <div className="flex items-center space-x-1.5">
-          <Receipt className="w-4 h-4 text-amber-600" />
-          <span className="font-bold text-amber-950 burmese-heading tracking-tight">
-            တရားဝင် အော်ဒါဘောက်ချာ (Order Voucher)
-          </span>
-        </div>
-        <span className="badge-jade px-2 py-0.5 rounded-full text-[10px] font-bold">
-          Verified
-        </span>
-      </div>
-      <div className="text-[11px] text-slate-700 burmese-text whitespace-pre-wrap leading-relaxed">
-        {content}
-      </div>
-      <div className="mt-2.5 pt-2 border-t border-dashed border-slate-300 flex items-center justify-between text-[10px] text-slate-500 font-medium">
-        <span>Myanmar Social Commerce</span>
-        <span className="font-bold text-amber-800">ShweShop AI</span>
-      </div>
-    </div>
-  );
-}
+import {
+  BURMESE_QUICK_REPLIES, SIMULATOR_PERSONAS, BurmeseVoucherPreview,
+} from '@/components/inbox/simulator';
 
 export default function UnifiedInboxPage() {
 
@@ -98,7 +39,15 @@ export default function UnifiedInboxPage() {
   const [messages, setMessages] = useState<Record<string, Message[]>>({});
   const [products, setProducts] = useState<Product[]>([]);
   const [inputText, setInputText] = useState('');
-  const [filterPlatform, setFilterPlatform] = useState<'all' | 'facebook' | 'tiktok'>('all');
+  const [filterPlatform, setFilterPlatform] = useState<'all' | 'facebook' | 'tiktok' | 'telegram' | 'viber'>('all');
+  const [search, setSearch] = useState('');
+  const [triage, setTriage] = useState<'all' | 'unread' | 'needsHuman'>('all');
+  const [quickReplies, setQuickReplies] = useState<{ id: string; title: string; body: string }[]>([]);
+  const [newQuickTitle, setNewQuickTitle] = useState('');
+  const [members, setMembers] = useState<{ user_id: string; email: string; role: string }[]>([]);
+  const [convHasMore, setConvHasMore] = useState(false);
+  const [msgHasMore, setMsgHasMore] = useState(false);
+  const [msgOffset, setMsgOffset] = useState(0);
   const [isAiProcessing, setIsAiProcessing] = useState(false);
   const [inboxError, setInboxError] = useState('');
   const [inboxLoading, setInboxLoading] = useState(false);
@@ -123,9 +72,16 @@ export default function UnifiedInboxPage() {
       if (!isDemo && currentShop.id) {
         setInboxLoading(true); setInboxError('');
         try {
-          const data = await apiJson<{ conversations: Conversation[] }>(
-            `/api/conversations?shopId=${encodeURIComponent(currentShop.id)}`);
+          const data = await apiJson<{ conversations: Conversation[]; hasMore?: boolean }>(
+            `/api/conversations?shopId=${encodeURIComponent(currentShop.id)}&limit=50`);
           convs = data.conversations;
+          setConvHasMore(Boolean(data.hasMore));
+          apiJson<{ quickReplies: { id: string; title: string; body: string }[] }>(
+            `/api/conversations?shopId=${encodeURIComponent(currentShop.id)}&quickReplies=1`)
+            .then((d) => setQuickReplies(d.quickReplies ?? [])).catch(() => undefined);
+          apiJson<{ members: { user_id: string; email: string; role: string }[] }>(
+            `/api/invitations?shopId=${encodeURIComponent(currentShop.id)}`)
+            .then((d) => setMembers(d.members ?? [])).catch(() => undefined);
         }
         catch (e: any) { setInboxError(e?.message || 'Failed to load inbox'); }
         finally { setInboxLoading(false); }
@@ -152,8 +108,11 @@ export default function UnifiedInboxPage() {
   useEffect(() => {
     if (!selectedConvId) return;
     if (!isDemo) {
-      apiJson<{ messages: Message[] }>(`/api/conversations?conversationId=${encodeURIComponent(selectedConvId)}`)
-        .then(({ messages: msgs }) => setMessages((prev) => ({ ...prev, [selectedConvId]: msgs })))
+      apiJson<{ messages: Message[]; hasMore?: boolean }>(`/api/conversations?conversationId=${encodeURIComponent(selectedConvId)}&limit=50`)
+        .then(({ messages: msgs, hasMore }) => {
+          setMessages((prev) => ({ ...prev, [selectedConvId]: msgs }));
+          setMsgHasMore(Boolean(hasMore)); setMsgOffset(50);
+        })
         .catch((e) => setInboxError(e?.message || 'Failed to load messages'));
       return;
     }
@@ -163,6 +122,82 @@ export default function UnifiedInboxPage() {
       return { ...prev, [selectedConvId]: msgs };
     });
   }, [selectedConvId, isDemo]);
+
+  // Live polling (21): refresh list + open thread every 15s in real mode.
+  useEffect(() => {
+    if (isDemo || !currentShop.id) return;
+    const timer = setInterval(async () => {
+      try {
+        const data = await apiJson<{ conversations: Conversation[]; hasMore?: boolean }>(
+          `/api/conversations?shopId=${encodeURIComponent(currentShop.id)}&limit=50`);
+        setConversations((prev) => {
+          const extra = prev.filter((c) => !data.conversations.some((n) => n.id === c.id));
+          return [...data.conversations, ...extra];
+        });
+        setConvHasMore(Boolean(data.hasMore));
+        if (selectedConvId) {
+          const { messages: msgs } = await apiJson<{ messages: Message[] }>(
+            `/api/conversations?conversationId=${encodeURIComponent(selectedConvId)}&limit=50`);
+          setMessages((prev) => ({ ...prev, [selectedConvId]: msgs }));
+        }
+      } catch { /* keep last good state; next poll retries */ }
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [isDemo, currentShop.id, selectedConvId]);
+
+  async function loadMoreConversations() {
+    if (isDemo || !currentShop.id) return;
+    const data = await apiJson<{ conversations: Conversation[]; hasMore?: boolean }>(
+      `/api/conversations?shopId=${encodeURIComponent(currentShop.id)}&limit=50&offset=${conversations.length}`);
+    setConversations((prev) => [...prev,
+      ...data.conversations.filter((c) => !prev.some((p) => p.id === c.id))]);
+    setConvHasMore(Boolean(data.hasMore));
+  }
+
+  async function loadOlderMessages() {
+    if (isDemo || !selectedConvId) return;
+    const data = await apiJson<{ messages: Message[]; hasMore?: boolean }>(
+      `/api/conversations?conversationId=${encodeURIComponent(selectedConvId)}&limit=50&offset=${msgOffset}`);
+    setMessages((prev) => ({
+      ...prev,
+      [selectedConvId]: [...data.messages, ...(prev[selectedConvId] ?? [])],
+    }));
+    setMsgHasMore(Boolean(data.hasMore));
+    setMsgOffset((o) => o + 50);
+  }
+
+  function selectConversation(conv: Conversation) {
+    setSelectedConvId(conv.id);
+    setMobilePane('chat');
+    if (!isDemo && conv.unreadCount > 0) {
+      setConversations((prev) => prev.map((c) =>
+        c.id === conv.id ? { ...c, unreadCount: 0 } : c));
+      apiPost('/api/conversations', { action: 'read', conversationId: conv.id })
+        .catch(() => undefined);
+    }
+  }
+
+  async function assignConversation(convId: string, assigneeUserId: string) {
+    const value = assigneeUserId || null;
+    setConversations((prev) => prev.map((c) => c.id === convId
+      ? { ...c, assignedTo: value ?? undefined,
+          assignedToEmail: members.find((m) => m.user_id === value)?.email }
+      : c));
+    try {
+      await apiPost('/api/conversations',
+        { action: 'assign', conversationId: convId, assigneeUserId: value });
+    } catch (e: any) { setInboxError(e?.message || 'Failed to assign'); }
+  }
+
+  async function toggleNeedsHuman(conv: Conversation) {
+    const next = !conv.needsHuman;
+    setConversations((prev) => prev.map((c) =>
+      c.id === conv.id ? { ...c, needsHuman: next } : c));
+    try {
+      await apiPost('/api/conversations',
+        { action: 'needsHuman', conversationId: conv.id, needsHuman: next });
+    } catch (e: any) { setInboxError(e?.message || 'Failed to update flag'); }
+  }
 
   // Simulator State
   const [simChannel, setSimChannel] = useState<'facebook' | 'tiktok'>('facebook');
@@ -174,8 +209,16 @@ export default function UnifiedInboxPage() {
 
   // Filter conversations
   const filteredConversations = conversations.filter((c) => {
-    if (filterPlatform === 'all') return true;
-    return c.platform === filterPlatform;
+    if (filterPlatform !== 'all' && c.platform !== filterPlatform) return false;
+    if (triage === 'unread' && !(c.unreadCount > 0)) return false;
+    if (triage === 'needsHuman' && !(c.needsHuman || c.aiStatus !== 'auto')) return false;
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      const hay = [c.customerName, c.lastMessage, c.customerPhone ?? '',
+        c.customerPlatformId, c.customerTownship ?? ''].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
   });
 
   // Human takeover toggle: pause/resume AI for this conversation.
@@ -316,37 +359,29 @@ export default function UnifiedInboxPage() {
               {isDemo ? 'Demo data' : 'Shop inbox'}
             </span>
           </div>
-          <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-lg text-xs font-medium text-slate-600">
-            <button
-              onClick={() => setFilterPlatform('all')}
-              className={`min-h-11 py-1 rounded-md transition-all ${
-                filterPlatform === 'all' ? 'bg-white text-amber-600 shadow-xs font-semibold' : 'hover:text-slate-900'
-              }`}
-            >
-              All Channels
-            </button>
-            <button
-              onClick={() => setFilterPlatform('facebook')}
-              className={`min-h-11 py-1 rounded-md flex items-center justify-center space-x-1 transition-all ${
-                filterPlatform === 'facebook'
-                  ? 'bg-slate-900 text-white shadow-xs font-semibold'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              <FacebookIcon className="w-3 h-3" />
-              <span>Facebook</span>
-            </button>
-            <button
-              onClick={() => setFilterPlatform('tiktok')}
-              className={`min-h-11 py-1 rounded-md flex items-center justify-center space-x-1 transition-all ${
-                filterPlatform === 'tiktok'
-                  ? 'bg-black text-white shadow-xs font-semibold'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              <TikTokIcon className="w-3 h-3" />
-              <span>TikTok</span>
-            </button>
+          <input value={search} onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search name, phone, message…"
+            className="mb-2 w-full min-h-11 rounded-lg border border-slate-300 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+          <div className="flex flex-wrap gap-1 text-xs font-medium text-slate-600">
+            {(['all', 'facebook', 'tiktok', 'telegram', 'viber'] as const).map((pf) => (
+              <button key={pf} type="button" onClick={() => setFilterPlatform(pf)}
+                className={`min-h-11 px-2.5 rounded-lg capitalize ${filterPlatform === pf
+                  ? 'bg-slate-900 text-white font-semibold' : 'bg-slate-100 hover:text-slate-900'}`}>
+                {pf === 'all' ? 'All channels' : pf}
+              </button>
+            ))}
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-1 text-xs font-medium text-slate-600">
+            {([['all', 'All'], ['unread', 'Unread'], ['needsHuman', 'Needs human']] as const).map(([key, label]) => (
+              <button key={key} type="button" onClick={() => setTriage(key)}
+                className={`min-h-11 px-2.5 rounded-lg ${triage === key
+                  ? 'bg-amber-600 text-white font-semibold' : 'bg-slate-100 hover:text-slate-900'}`}>
+                {label}
+                {key === 'unread' && conversations.some((c) => c.unreadCount > 0)
+                  ? ` (${conversations.reduce((a, c) => a + (c.unreadCount || 0), 0)})` : ''}
+              </button>
+            ))}
+            {!isDemo && <span className="self-center text-[11px] text-slate-400">Auto-refresh 15s</span>}
           </div>
         </div>
 
@@ -357,7 +392,7 @@ export default function UnifiedInboxPage() {
             return (
               <div
                 key={conv.id}
-                onClick={() => { setSelectedConvId(conv.id); setMobilePane('chat'); }}
+                onClick={() => selectConversation(conv)}
                 className={`p-3.5 cursor-pointer transition-colors relative flex space-x-3 items-start ${
                   isSelected ? 'bg-amber-50/50 border-l-4 border-amber-600' : 'hover:bg-slate-50'
                 }`}
@@ -409,6 +444,21 @@ export default function UnifiedInboxPage() {
                       </span>
                     )}
 
+                    {conv.unreadCount > 0 && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-600 text-white">
+                        {conv.unreadCount} unread
+                      </span>
+                    )}
+                    {conv.needsHuman && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
+                        Needs human
+                      </span>
+                    )}
+                    {conv.assignedToEmail && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600">
+                        {conv.assignedToEmail}
+                      </span>
+                    )}
                     {conv.customerTownship && (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] badge-thanaka font-medium">
                         <MapPin className="w-2.5 h-2.5 mr-0.5 text-amber-700" />
@@ -420,6 +470,15 @@ export default function UnifiedInboxPage() {
               </div>
             );
           })}
+          {filteredConversations.length === 0 && (
+            <p className="p-4 text-sm text-slate-500">No conversations match.</p>
+          )}
+          {convHasMore && !isDemo && (
+            <button type="button" onClick={() => void loadMoreConversations()}
+              className="m-3 min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700">
+              Load more conversations
+            </button>
+          )}
         </div>
       </div>
 
@@ -448,7 +507,9 @@ export default function UnifiedInboxPage() {
                         'bg-slate-900'
                       }`}
                     >
-                      {activeConversation?.platform === 'facebook' ? 'Facebook' : 'TikTok Shop'}
+                      {activeConversation?.platform === 'facebook' ? 'Facebook'
+                        : activeConversation?.platform === 'tiktok' ? 'TikTok Shop'
+                        : activeConversation?.platform}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 flex items-center space-x-2">
@@ -465,6 +526,26 @@ export default function UnifiedInboxPage() {
                 </div>
               </div>
 
+              {!isDemo && (
+                <div className="hidden md:flex items-center gap-2 shrink-0">
+                  <select aria-label="Assign conversation"
+                    value={activeConversation.assignedTo ?? ''}
+                    onChange={(e) => void assignConversation(activeConversation.id, e.target.value)}
+                    className="min-h-11 rounded-lg border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700">
+                    <option value="">Unassigned</option>
+                    {members.map((m) => (
+                      <option key={m.user_id} value={m.user_id}>{m.email}</option>
+                    ))}
+                  </select>
+                  <button type="button" onClick={() => void toggleNeedsHuman(activeConversation)}
+                    aria-pressed={Boolean(activeConversation.needsHuman)}
+                    className={`min-h-11 rounded-lg border px-2.5 text-xs font-semibold ${activeConversation.needsHuman
+                      ? 'bg-red-50 border-red-300 text-red-700'
+                      : 'border-slate-300 text-slate-700'}`}>
+                    Needs human
+                  </button>
+                </div>
+              )}
               {/* AI vs Human Toggle Switch */}
               <div className="flex items-center gap-2 shrink-0">
                 <button type="button" onClick={() => setMobilePane('panel')}
@@ -495,8 +576,23 @@ export default function UnifiedInboxPage() {
               </div>
             </div>
 
+            {(activeConversation.platform === 'tiktok' || activeConversation.platform === 'viber') && (
+              <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900">
+                {activeConversation.platform === 'tiktok'
+                  ? 'TikTok: sending replies needs an approved TikTok partner app. If a reply fails here, answer in TikTok Seller Center.'
+                  : 'Viber: sending needs the registered bot and a subscribed customer. If a reply fails here, answer in the Viber app.'}
+              </div>
+            )}
             {/* Message Log */}
             <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-[#f8fafc]">
+              {msgHasMore && !isDemo && (
+                <div className="text-center">
+                  <button type="button" onClick={() => void loadOlderMessages()}
+                    className="min-h-11 rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700">
+                    Load older messages
+                  </button>
+                </div>
+              )}
               {activeMessages.map((msg) => {
                 const isCustomer = msg.senderType === 'customer';
                 const isAi = msg.senderType === 'ai';
@@ -561,25 +657,58 @@ export default function UnifiedInboxPage() {
               </div>
             )}
 
-            {/* Burmese Quick Reply Action Chips */}
+            {/* Quick replies (21): shop-shared seller replies in real mode,
+                demo prompts in demo mode. */}
             <div className="px-3 py-2 bg-slate-50/90 border-t border-slate-200 flex items-center space-x-1.5 overflow-x-auto text-[11px]">
               <span className="text-slate-400 font-semibold shrink-0 text-[10px] uppercase tracking-wider flex items-center">
                 <Sparkles className="w-3 h-3 mr-1 text-amber-500" />
-                Quick Ask:
+                Quick replies:
               </span>
-              {BURMESE_QUICK_REPLIES.map((qr, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setInputText(qr.query);
-                    setSimMessage(qr.query);
-                  }}
-                  className="px-2.5 py-1 rounded-full bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-900 border border-slate-200 hover:border-amber-300 whitespace-nowrap transition-colors shadow-2xs burmese-text text-[11px]"
-                >
+              {isDemo ? BURMESE_QUICK_REPLIES.map((qr, idx) => (
+                <button key={idx} type="button"
+                  onClick={() => { setInputText(qr.query); setSimMessage(qr.query); }}
+                  className="px-2.5 py-1 rounded-full bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-900 border border-slate-200 whitespace-nowrap burmese-text text-[11px]">
                   {qr.label}
                 </button>
-              ))}
+              )) : (
+                <>
+                  {quickReplies.map((qr) => (
+                    <span key={qr.id} className="inline-flex shrink-0 items-center gap-1">
+                      <button type="button" onClick={() => setInputText(qr.body)}
+                        title={qr.body}
+                        className="px-2.5 py-1 rounded-full bg-white hover:bg-amber-50 text-slate-700 border border-slate-200 whitespace-nowrap text-[11px]">
+                        {qr.title}
+                      </button>
+                      <button type="button" aria-label={`Delete quick reply ${qr.title}`}
+                        onClick={async () => {
+                          await apiPost('/api/conversations', {
+                            action: 'quickReplyDelete', shopId: currentShop.id,
+                            quickReplyId: qr.id }).catch(() => undefined);
+                          setQuickReplies((prev) => prev.filter((x) => x.id !== qr.id));
+                        }}
+                        className="text-slate-400 hover:text-red-600 text-xs">×</button>
+                    </span>
+                  ))}
+                  <input value={newQuickTitle} onChange={(e) => setNewQuickTitle(e.target.value)}
+                    placeholder="New quick reply title (uses typed message)"
+                    className="min-h-11 w-52 shrink-0 rounded-lg border border-slate-300 px-2 text-xs" />
+                  <button type="button"
+                    disabled={!newQuickTitle.trim() || !inputText.trim()}
+                    onClick={async () => {
+                      try {
+                        const { quickReply } = await apiPost<{ quickReply: { id: string; title: string; body: string } }>(
+                          '/api/conversations', {
+                            action: 'quickReplyCreate', shopId: currentShop.id,
+                            title: newQuickTitle.trim(), body: inputText.trim() });
+                        setQuickReplies((prev) => [...prev, quickReply]);
+                        setNewQuickTitle('');
+                      } catch (e: any) { setInboxError(e?.message || 'Could not save quick reply'); }
+                    }}
+                    className="min-h-11 shrink-0 rounded-lg border border-slate-300 px-2.5 text-xs font-semibold text-slate-700 disabled:opacity-50">
+                    Save typed as quick reply
+                  </button>
+                </>
+              )}
             </div>
 
             {/* Chat Input Bar */}
@@ -764,6 +893,12 @@ export default function UnifiedInboxPage() {
             >
               Channel connections in Settings
             </Link>
+          </div>
+        )}
+
+        {!isDemo && activeConversation && (
+          <div className="border-b border-slate-200">
+            <CustomerContext conversationId={activeConversation.id} />
           </div>
         )}
 

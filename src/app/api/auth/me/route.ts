@@ -28,11 +28,13 @@ export async function GET() {
     telegram_chat_id: string | null; google_sheet_id: string | null;
     kpay_number: string | null; kpay_name: string | null;
     wave_number: string | null; wave_name: string | null;
+    opening_hours_text: string | null;
     created_at: Date | string; updated_at: Date | string;
   }>(
     `SELECT s.id, s.name, s.owner_email, m.role,
             s.telegram_chat_id, s.google_sheet_id,
             s.kpay_number, s.kpay_name, s.wave_number, s.wave_name,
+            s.opening_hours_text,
             s.created_at, s.updated_at
        FROM shop_members m
        JOIN shops s ON s.id = m.shop_id

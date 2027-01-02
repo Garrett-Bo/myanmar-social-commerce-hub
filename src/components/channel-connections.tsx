@@ -6,16 +6,17 @@ import {
   Check,
   ChevronDown,
   Loader2,
-  MessageCircle,
   MessagesSquare,
-  Music2,
-  PhoneCall,
   Power,
   RefreshCw,
-  Send,
+  Copy,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import {
+  EMPTY_FORM, PLATFORM_INFO, STATUS_LABELS, STATUS_STYLES,
+  type Channel, type FormState, type Platform, type SetupChannel,
+} from './channel-platforms';
 
 /**
  * Channel connection settings: Messenger, TikTok, Telegram, Viber.
@@ -25,125 +26,23 @@ import {
  * UI only ever shows the masked token_hint returned by the API.
  */
 
-type Platform = 'facebook' | 'tiktok' | 'telegram' | 'viber';
-
-interface Channel {
-  id: string;
-  platform: Platform;
-  account_name: string | null;
-  page_id: string | null;
-  is_active: boolean;
-  status: string;
-  last_message_at: string | null;
-  last_error: string | null;
-  token_hint: string | null;
-  demo?: boolean;
-}
-
-interface PlatformInfo {
-  platform: Platform;
-  label: string;
-  icon: typeof MessageCircle;
-  /** What the base plan / extra-connection pricing means for this channel. */
-  pricingNote: string;
-  idLabel: string;
-  idPlaceholder: string;
-  tokenLabel: string;
-  steps: string[];
-  limitNote?: string;
-}
-
-const PLATFORM_INFO: PlatformInfo[] = [
-  {
-    platform: 'facebook',
-    label: 'Messenger',
-    icon: MessageCircle,
-    pricingNote: 'Extra connection · +10,000 MMK/month',
-    idLabel: 'Facebook Page ID',
-    idPlaceholder: 'e.g. 123456789012345',
-    tokenLabel: 'Page access token',
-    steps: [
-      'Open Meta for Developers and select (or create) your app.',
-      'Add the Messenger product and connect your Facebook Page.',
-      'Generate a Page access token and paste it below.',
-      'In the app’s webhook settings, subscribe the Page to messages so customer chats reach ShweShop.',
-    ],
-  },
-  {
-    platform: 'telegram',
-    label: 'Telegram',
-    icon: Send,
-    pricingNote: 'Extra connection · +10,000 MMK/month',
-    idLabel: 'Bot username',
-    idPlaceholder: 'e.g. @myshop_bot',
-    tokenLabel: 'Bot token',
-    steps: [
-      'Open Telegram and message @BotFather.',
-      'Send /newbot and follow the prompts to name your shop bot.',
-      'BotFather replies with a bot token — paste it below.',
-      'Customers must open your bot and tap Start before you can message them.',
-    ],
-  },
-  {
-    platform: 'tiktok',
-    label: 'TikTok',
-    icon: Music2,
-    pricingNote: 'Can be your included base connection',
-    idLabel: 'TikTok Shop ID / username',
-    idPlaceholder: 'e.g. @myshop',
-    tokenLabel: 'Access token (if you have one)',
-    steps: [
-      'Open TikTok Seller Center and note your shop username.',
-      'Paste it below so orders and chats are labelled with the right shop.',
-      'If TikTok gave you an access token through a partner app, paste that too.',
-    ],
-    limitNote:
-      'TikTok does not allow sending replies with a pasted token — that needs an approved TikTok partner app. For now, reply in TikTok Seller Center; ShweShop keeps the connection ready.',
-  },
-  {
-    platform: 'viber',
-    label: 'Viber',
-    icon: PhoneCall,
-    pricingNote: 'Can be your included base connection',
-    idLabel: 'Viber Public Account / bot name',
-    idPlaceholder: 'e.g. My Shop',
-    tokenLabel: 'Bot token (if you have one)',
-    steps: [
-      'Register a Viber Bot / Public Account for your shop with Viber.',
-      'Copy the bot authentication token Viber issues you.',
-      'Paste the bot name and token below.',
-      'Customers must subscribe to your bot before you can message them.',
-    ],
-    limitNote:
-      'Viber sending needs the registered bot plus subscribed customers. Until that registration is verified, reply in the Viber app; ShweShop keeps the connection ready.',
-  },
-];
-
-const STATUS_STYLES: Record<string, string> = {
-  active: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-  limited: 'bg-amber-50 text-amber-800 ring-amber-200',
-  paused: 'bg-slate-100 text-slate-600 ring-slate-200',
-  error: 'bg-red-50 text-red-700 ring-red-200',
-  disconnected: 'bg-slate-100 text-slate-500 ring-slate-200',
-};
-
-const STATUS_LABELS: Record<string, string> = {
-  active: 'Active',
-  limited: 'Connected · limited',
-  paused: 'Paused',
-  error: 'Needs attention',
-  disconnected: 'Not connected',
-};
-
-interface FormState {
-  accountName: string;
-  pageId: string;
-  accessToken: string;
-}
-
-const EMPTY_FORM: FormState = { accountName: '', pageId: '', accessToken: '' };
-
 export default function ChannelConnections({ shopId }: { shopId: string }) {
+  const [setup, setSetup] = useState<SetupChannel[]>([]);
+  const [copied, setCopied] = useState('');
+  useEffect(() => {
+    if (!shopId) return;
+    fetch(`/api/channels/setup?shopId=${encodeURIComponent(shopId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d?.channels) setSetup(d.channels); })
+      .catch(() => undefined);
+  }, [shopId]);
+  async function copyText(label: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(label);
+      setTimeout(() => setCopied(''), 2000);
+    } catch { setCopied(''); }
+  }
   const [channels, setChannels] = useState<Channel[]>([]);
   const [demo, setDemo] = useState(false);
   const [paidConnections, setPaidConnections] = useState<number | null>(null);
@@ -308,6 +207,53 @@ export default function ChannelConnections({ shopId }: { shopId: string }) {
           token in chat or screenshots.
         </p>
       </header>
+
+      {setup.length > 0 && (
+        <div className="mb-4 rounded-xl bg-white p-4 ring-1 ring-slate-200">
+          <h3 className="text-sm font-bold text-slate-900">Webhook setup help</h3>
+          <p className="mt-1 text-xs text-slate-500">
+            Paste these URLs into each platform. Verify-token values live in
+            your host env and are never shown here — copy them from there.
+          </p>
+          <ul className="mt-3 space-y-3">
+            {setup.map((c) => (
+              <li key={c.platform} className="text-sm">
+                <p className="font-semibold text-slate-900">{c.label}</p>
+                {c.webhookUrl && (
+                  <div className="mt-1 flex items-center gap-2">
+                    <code className="min-w-0 flex-1 truncate rounded-lg bg-slate-50 px-2.5 py-2 text-xs text-slate-700 ring-1 ring-slate-200">
+                      {c.webhookUrl}
+                    </code>
+                    <button type="button"
+                      onClick={() => void copyText(c.platform, c.webhookUrl!)}
+                      className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700">
+                      <Copy className="h-3.5 w-3.5" />
+                      {copied === c.platform ? 'Copied' : 'Copy URL'}
+                    </button>
+                  </div>
+                )}
+                {c.verifyTokenEnv && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    Verify token: <code>{c.verifyTokenEnv}</code> in host env —{' '}
+                    {c.verifyTokenConfigured
+                      ? <span className="font-semibold text-emerald-700">configured</span>
+                      : <span className="font-semibold text-red-700">not set yet</span>}
+                  </p>
+                )}
+                <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-xs text-slate-600">
+                  {c.steps.map((step) => <li key={step}>{step}</li>)}
+                </ol>
+                {c.warning && (
+                  <p className="mt-1.5 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-900 ring-1 ring-amber-200">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                    {c.warning}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {demo && (
         <p className="mb-4 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200">

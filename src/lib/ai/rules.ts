@@ -6,8 +6,9 @@ import type { Product, Shop, TownshipDeliveryInfo } from '@/types';
  * matched township's delivery fee/COD, opening hours when configured).
  * Returns null when no rule confidently applies — the caller then uses the
  * AI provider, and finally the existing rule-engine fallback in gemini-agent.
- * Opening hours are only answered when SHOP_HOURS_MM is set (per-shop hours
- * column is a TODO); we never invent hours.
+ * Opening hours come from the shop's own opening_hours_text setting
+ * (topic 40), falling back to the legacy SHOP_HOURS_MM env var. When
+ * neither is set we never invent hours.
  */
 export function matchRuleReply(opts: {
   normalizedInput: string;
@@ -25,7 +26,7 @@ export function matchRuleReply(opts: {
 
   const asksHours = /ဖွင့်ချိန်|ပိတ်ချိန်|opening hours|open.*time|ဘယ်ချိန်ဖွင့်/.test(lower);
   if (asksHours) {
-    const hours = process.env.SHOP_HOURS_MM?.trim();
+    const hours = shop.openingHoursText?.trim() || process.env.SHOP_HOURS_MM?.trim();
     if (hours) return `မင်္ဂလာပါရှင့် ${name}။ ဆိုင်ဖွင့်ချိန်မှာ ${hours} ဖြစ်ပါတယ်ရှင့်။`;
     return null; // not configured: let AI/staff answer, do not invent
   }

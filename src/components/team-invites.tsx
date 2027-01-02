@@ -21,16 +21,18 @@ import { PRICING, fmtMmk } from "@/lib/pricing";
  * Team members + invitations, with paid-seat enforcement surfaced in the UI.
  * Drop into a settings page; it reads the current shop from useAuth.
  *
- * Invite links are shown once for the owner to share (Viber/Messenger) —
- * there is no invite-email sender yet. Only the token hash is stored server
- * side, so a lost link means revoke + re-invite.
+ * Invite links are emailed via SMTP when configured (29) and also shown
+ * once for the owner to share (Viber/Messenger). Only the token hash is
+ * stored server side; Resend rotates the token and re-emails.
  */
 
 interface Member {
   id: string;
+  user_id?: string;
   email: string | null;
   role: string;
   created_at?: string;
+  last_active_at?: string | null;
 }
 
 interface Invitation {
@@ -94,6 +96,7 @@ export function TeamInvites() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
@@ -156,12 +159,19 @@ export function TeamInvites() {
       const json = (await res.json().catch(() => ({}))) as {
         error?: string;
         inviteUrl?: string;
+        emailDelivered?: boolean;
+        emailConfigured?: boolean;
       };
       if (!res.ok) {
         setError(json.error ?? "Could not create the invitation.");
         return;
       }
       setInviteUrl(json.inviteUrl ?? null);
+      setNotice(json.emailDelivered
+        ? "Invitation emailed."
+        : json.emailConfigured
+          ? "Email could not be delivered — share the link below instead."
+          : "SMTP is not configured, so no email was sent — share the link below.");
       setEmail("");
       await load();
     } catch {
@@ -199,6 +209,45 @@ export function TeamInvites() {
     const json = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) {
       setError(json.error ?? "Could not revoke that invitation.");
+      return;
+    }
+    await load();
+  }
+
+  async function resendInvite(invitation: Invitation) {
+    if (isDemo || !shopId) return;
+    setError(null); setNotice(null);
+    const res = await fetch("/api/invitations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "resend", shopId, invitationId: invitation.id }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      error?: string; inviteUrl?: string;
+      emailDelivered?: boolean; emailConfigured?: boolean;
+    };
+    if (!res.ok) {
+      setError(json.error ?? "Could not resend that invitation.");
+      return;
+    }
+    setInviteUrl(json.inviteUrl ?? null);
+    setNotice(json.emailDelivered
+      ? `Invitation re-emailed to ${invitation.email}. The old link no longer works.`
+      : "New invite link created (old link no longer works). Share it below.");
+    await load();
+  }
+
+  async function changeRole(member: Member, nextRole: string) {
+    if (isDemo || !shopId) return;
+    setError(null);
+    const res = await fetch("/api/invitations", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ shopId, memberId: member.user_id ?? member.id, role: nextRole }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setError(json.error ?? "Could not change that role.");
       return;
     }
     await load();
@@ -260,6 +309,11 @@ export function TeamInvites() {
           {error}
         </p>
       )}
+      {notice && (
+        <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-900">
+          {notice}
+        </p>
+      )}
 
       {loading ? (
         <p className="mt-4 text-sm text-slate-500">Loading team…</p>
@@ -275,9 +329,23 @@ export function TeamInvites() {
                       <span className="font-normal text-slate-400"> (you)</span>
                     )}
                   </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {member.last_active_at
+                      ? `Last active ${new Date(member.last_active_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`
+                      : "Last active: not recorded yet"}
+                  </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {roleBadge(member.role)}
+                  {isOwner && !isDemo && member.email !== userEmail && (
+                    <select aria-label={`Role for ${member.email ?? "member"}`}
+                      value={member.role === "owner" ? "owner" : "staff"}
+                      onChange={(e) => void changeRole(member, e.target.value)}
+                      className="min-h-11 rounded-lg border border-slate-300 bg-white px-2 text-xs font-medium">
+                      <option value="staff">Staff</option>
+                      <option value="owner">Owner</option>
+                    </select>
+                  )}
                   {isOwner && member.role !== "owner" && (
                     <button
                       type="button"
@@ -308,6 +376,12 @@ export function TeamInvites() {
                   <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
                     Pending
                   </span>
+                  {isOwner && !isDemo && (
+                    <button type="button" onClick={() => void resendInvite(invitation)}
+                      className="min-h-11 rounded-lg border border-slate-300 px-2.5 text-xs font-semibold text-slate-700">
+                      Resend
+                    </button>
+                  )}
                   {canInvite && (
                     <button
                       type="button"

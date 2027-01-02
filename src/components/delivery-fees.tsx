@@ -1,6 +1,6 @@
 'use client';
 import React, { useEffect, useState } from 'react';
-import { Truck, Plus, Search } from 'lucide-react';
+import { Truck, Plus, Search, Trash2 } from 'lucide-react';
 import { apiJson, apiPost } from '@/lib/client-api';
 import type { DeliveryFee } from '@/types';
 
@@ -44,6 +44,26 @@ export function DeliveryFees({ shopId }: { shopId: string }) {
     setError(''); setNote('');
     try { await apiPost('/api/delivery-fees', { action: 'seed', shopId }); await load(); setNote('Default township fees added. Edit any row to match your rider rates.'); }
     catch (err) { setError(err instanceof Error ? err.message : 'Failed to seed'); }
+  }
+  async function removeFee(fee: DeliveryFee) {
+    if (!window.confirm(`Delete the ${fee.township} delivery fee row?`)) return;
+    setError(''); setNote('');
+    if (demo || fee.id.startsWith('new-') || fee.id.startsWith('demo-')) {
+      setFees((prev) => prev.filter((f) => f.id !== fee.id));
+      setNote(demo ? 'Demo mode: row removed on this screen only.' : `Removed ${fee.township}.`);
+      return;
+    }
+    try {
+      const res = await fetch('/api/delivery-fees', {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopId, feeId: fee.id }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Delete failed (owner only)');
+      setFees((prev) => prev.filter((f) => f.id !== fee.id));
+      setNote(`Deleted ${fee.township} fee.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete fee');
+    }
   }
   function addRow() {
     const township = newTownship.trim();
@@ -134,7 +154,12 @@ export function DeliveryFees({ shopId }: { shopId: string }) {
                   <input aria-label={`Estimated days for ${f.township}`} value={f.estDays ?? ''}
                     onChange={(e) => patch(f.id, { estDays: e.target.value })} className={`${cell} w-28`} />
                 </td>
-                <td className="py-2 text-right">
+                <td className="py-2 text-right whitespace-nowrap">
+                  <button type="button" aria-label={`Delete ${f.township} fee`}
+                    onClick={() => void removeFee(f)}
+                    className="mr-1.5 inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-red-300 text-red-700">
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                   <button type="button" disabled={savingId === f.id} onClick={() => void save(f)}
                     className="min-h-11 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50">
                     {savingId === f.id ? 'Saving…' : 'Save'}

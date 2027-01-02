@@ -6,7 +6,13 @@ export type SenderType = 'customer' | 'ai' | 'human_agent';
 
 export type PaymentMethod = 'kpay' | 'wavepay' | 'cod' | 'cbpay' | 'ayapay';
 
-export type OrderStatus = 'pending_slip' | 'pending_approval' | 'confirmed' | 'shipped' | 'cancelled';
+export type OrderStatus =
+  | 'pending_slip' | 'pending_approval' | 'confirmed' | 'shipped'
+  | 'delivered' | 'returned' | 'cancelled';
+
+export type RefundStatus = 'none' | 'pending' | 'refunded' | 'rejected';
+
+export type ConversationPlatform = 'facebook' | 'tiktok' | 'telegram' | 'viber' | 'manual';
 
 export type SubscriptionPlan = 'starter' | 'pro' | 'business';
 export type SubscriptionStatus = 'active' | 'past_due' | 'trial';
@@ -46,6 +52,8 @@ export interface Shop {
   kpayName?: string;
   waveNumber?: string;
   waveName?: string;
+  /** Per-shop opening hours, Burmese display text (topic 40). */
+  openingHoursText?: string;
   geminiApiKey?: string;
   subscription?: ShopSubscription;
   createdAt?: string;
@@ -80,6 +88,8 @@ export interface Product {
   isAvailable: boolean;
   description?: string;
   variants?: string[]; // e.g. ['Red - M', 'Black - L']
+  archivedAt?: string;
+  lowStockThreshold?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -110,6 +120,18 @@ export interface Order {
   status: OrderStatus;
   createdAt: string;
   conversationId?: string; // inbox thread that produced the order, when known
+  refundStatus?: RefundStatus;
+  refundAmountMmk?: number;
+  refundReason?: string;
+  deliveredAt?: string;
+  returnedAt?: string;
+  cancelledAt?: string;
+  codCollectedAt?: string;
+  codCollectedAmountMmk?: number;
+  riderId?: string;
+  riderName?: string;
+  notes?: string;
+  isTest?: boolean;
 }
 
 /**
@@ -132,7 +154,7 @@ export interface Message {
 export interface Conversation {
   id: string;
   shopId: string;
-  platform: PlatformType;
+  platform: ConversationPlatform;
   customerPlatformId: string;
   customerName: string;
   customerAvatar?: string;
@@ -143,6 +165,11 @@ export interface Conversation {
   unreadCount: number;
   customerPhone?: string;
   customerTownship?: string;
+  assignedTo?: string;
+  assignedToEmail?: string;
+  needsHuman?: boolean;
+  notes?: string;
+  tags?: string[];
 }
 
 /**
@@ -191,4 +218,7 @@ export interface PaymentSlip {
   matchStatus: 'matched' | 'mismatch' | 'manual_review';
   status: 'pending' | 'confirmed' | 'rejected';
   createdAt?: string;
+  rejectReason?: string;
+  requestedNewAt?: string;
+  mismatchReason?: string;
 }

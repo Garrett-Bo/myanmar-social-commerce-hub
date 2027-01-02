@@ -58,12 +58,31 @@ export interface SendOutboundInput {
 
 const GRAPH_VERSION = 'v21.0';
 
-const DOCUMENTED_LIMITS: Partial<Record<ChannelPlatform, string>> = {
-  tiktok:
-    'TikTok outbound messaging needs an approved TikTok partner app and shop OAuth authorisation; a pasted token cannot send. Reply in TikTok Seller Center for now.',
-  viber:
-    'Viber outbound messaging needs a registered Viber Bot/Public Account and the customer must subscribe to the bot first. That registration flow is not wired yet; reply in the Viber app for now.',
-};
+/**
+ * TikTok/Viber send gates (topic 40). Both stay OFF (honest documented
+ * limit) until Bo completes the partner/bot registration manually and
+ * flips the env flag - see docs/SHEETS_AND_CHANNEL_OAUTH.md:
+ * - Viber: VIBER_SEND_ENABLED=true + the shop's registered bot token
+ *   stored as the channel token. Customers must have subscribed.
+ * - TikTok: TIKTOK_SEND_ENABLED=true + TIKTOK_PARTNER_SEND_URL set to
+ *   the send endpoint from the approved partner app's docs, + the
+ *   shop OAuth access token stored as the channel token. We do not
+ *   guess a TikTok endpoint; the partner contract supplies it.
+ */
+function documentedLimit(platform: ChannelPlatform): string | null {
+  if (platform === 'viber') {
+    return process.env.VIBER_SEND_ENABLED === 'true'
+      ? null
+      : 'Viber outbound messaging needs a registered Viber Bot/Public Account and the customer must subscribe to the bot first. Sending is not enabled on this deployment yet; reply in the Viber app for now.';
+  }
+  if (platform === 'tiktok') {
+    return process.env.TIKTOK_SEND_ENABLED === 'true' &&
+      process.env.TIKTOK_PARTNER_SEND_URL?.trim()
+      ? null
+      : 'TikTok outbound messaging needs an approved TikTok partner app and shop OAuth authorisation; a pasted token cannot send. Reply in TikTok Seller Center for now.';
+  }
+  return null;
+}
 
 interface ChannelRow {
   id: string;
@@ -75,6 +94,7 @@ async function markChannel(
   shopId: string,
   channelId: string,
   patch: { last_message_at?: string; last_error?: string | null; status?: string },
+  platform?: string,
 ): Promise<void> {
   // Best-effort bookkeeping: a failed status update must not fail the send.
   try {
@@ -87,6 +107,15 @@ async function markChannel(
       [channelId, shopId, patch.last_message_at ?? null,
        patch.last_error ?? null, patch.status ?? null],
     );
+    // Channel error history for admin support (30). Detail strings are
+    // already token-free (see SendResult.detail contract above).
+    if (patch.last_error && platform) {
+      await query(
+        `INSERT INTO channel_error_events (shop_id, channel_id, platform, error)
+         VALUES ($1, $2, $3, $4)`,
+        [shopId, channelId, platform, patch.last_error.slice(0, 500)],
+      ).catch(() => undefined);
+    }
   } catch { /* ignore */ }
 }
 
@@ -157,6 +186,64 @@ async function sendTelegram(
   };
 }
 
+async function sendViber(
+  token: string,
+  customerId: string,
+  text: string,
+): Promise<{ providerMessageId?: string }> {
+  // Viber Bot API: receiver must be a subscribed user id.
+  const res = await fetch('https://chatapi.viber.com/pa/send_message', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Viber-Auth-Token': token,
+    },
+    signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({ receiver: customerId, type: 'text', text }),
+  });
+  const body = (await res.json().catch(() => null)) as
+    | { status?: number; status_message?: string; message_token?: number }
+    | null;
+  if (!res.ok || (body?.status !== undefined && body.status !== 0)) {
+    throw new Error(
+      `Viber send failed (${res.status}): ${body?.status_message ?? 'unknown error'}`);
+  }
+  return {
+    providerMessageId:
+      body?.message_token != null ? String(body.message_token) : undefined,
+  };
+}
+
+async function sendTikTokPartner(
+  token: string,
+  customerId: string,
+  text: string,
+): Promise<{ providerMessageId?: string }> {
+  // Partner-gated: endpoint + payload contract come from the approved
+  // TikTok partner app. TIKTOK_PARTNER_SEND_URL must be that endpoint;
+  // the shop OAuth token is sent as a bearer token. Adjust the payload
+  // keys to the partner contract when it is issued - do not enable the
+  // flag before then.
+  const url = process.env.TIKTOK_PARTNER_SEND_URL!.trim();
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({ recipient_id: customerId, message: { text } }),
+  });
+  const body = (await res.json().catch(() => null)) as
+    | { message_id?: string; error?: { message?: string } }
+    | null;
+  if (!res.ok || body?.error) {
+    throw new Error(
+      `TikTok partner send failed (${res.status}): ${body?.error?.message ?? 'unknown error'}`);
+  }
+  return { providerMessageId: body?.message_id };
+}
+
 /**
  * Send a text message to a customer on the shop's active channel.
  * Never throws for expected failures; check `result.ok`.
@@ -166,7 +253,7 @@ export async function sendOutbound(
 ): Promise<SendOutboundResult> {
   const { shopId, platform, customerId, text } = input;
 
-  const limit = DOCUMENTED_LIMITS[platform];
+  const limit = documentedLimit(platform);
   if (limit) {
     return { ok: false, platform, reason: 'unsupported_platform', detail: limit };
   }
@@ -241,7 +328,11 @@ export async function sendOutbound(
     const sent =
       platform === 'facebook'
         ? await sendMessenger(plainToken, customerId, text)
-        : await sendTelegram(plainToken, customerId, text);
+        : platform === 'telegram'
+          ? await sendTelegram(plainToken, customerId, text)
+          : platform === 'viber'
+            ? await sendViber(plainToken, customerId, text)
+            : await sendTikTokPartner(plainToken, customerId, text);
 
     await markChannel(shopId, channel.id, {
       last_message_at: new Date().toISOString(),
@@ -258,7 +349,7 @@ export async function sendOutbound(
     await markChannel(shopId, channel.id, {
       last_error: detail.slice(0, 500),
       status: 'error',
-    });
+    }, platform);
 
     return {
       ok: false,

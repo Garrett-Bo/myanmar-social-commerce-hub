@@ -1,0 +1,14 @@
+# Dependabot (34): weekly npm updates, grouped minor/patch.
+# NOTE: Muse's GitHub integration may refuse .github/* writes; if this
+# file did not land, Bo adds it manually (contents in docs/OPS.md).
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]

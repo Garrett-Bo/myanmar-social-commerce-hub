@@ -1,17 +1,25 @@
-# Cleanup TODO — awaiting Bo confirmation
+# Cleanup — done in topics 35-40 (Bo approved deletion 2027-01-02)
 
-Nothing below has been deleted. Each item needs Bo's explicit OK first.
-
-- [ ] Duplicate master plan: `MASTER_PLAN.md` (125KB) and
-      `docs/IMPROVED_MASTER_PLAN.md` — keep one, archive/remove the other.
-- [ ] `.agents/` teamwork folder committed to repo — move out or delete.
-- [ ] `data/db.json` (627KB committed mock database) — delete from repo
-      (already gitignored for future). If it ever held real customer data,
-      history rewrite + rotation discussion needed.
+- [x] Duplicate master plan: `docs/IMPROVED_MASTER_PLAN.md` deleted
+      (byte-identical to `MASTER_PLAN.md`, which is kept).
+- [x] `data/db.json` (627KB committed mock database) deleted; demo mode
+      re-seeds locally and `data/` stays gitignored. If it ever held
+      real customer data, history rewrite + rotation is still a
+      separate discussion — deleting from HEAD does not purge history.
+- [x] Stale Supabase docs/migrations deleted (`docs/SUPABASE_SETUP.md`,
+      `supabase/migrations/001-009`). Historical note: the project
+      started on Supabase Auth/RLS, then moved to own email+password
+      auth + direct Postgres (`docs/OWN_AUTH.md`, `db/schema.sql`,
+      `db/migrations/`). Do not resurrect the Supabase setup.
+- [~] `.agents/` teamwork folder: PARTIAL. The GitHub API available to
+      Muse deletes one file per approved call (219 files), so only a
+      few were removed in the PR. `.agents/` is now gitignored.
+      Bo, one local command finishes it:
+      `git rm -r --cached .agents && git commit -m "chore: remove .agents"`
+      (or delete the folder and commit). Nothing in the app imports it.
+- [x] Giant files split (topic 36): agent format/extract helpers,
+      township data, inbox simulator, billing shared, channel platform
+      copy — all re-exported, no behaviour change.
 - [ ] Other oversized docs: `TEST_INFRA.md`, `ARCHITECTURE_PLAN.md`,
-      `PROJECT.md` — consolidate into docs/P1_PLAN.md + README.
-- [ ] Split giant files: `src/app/page.tsx` (~32KB inbox UI) into
-      components; `src/lib/gemini-agent.ts` (~42KB) into modules.
+      `PROJECT.md` — consolidate later; not deleted (unique content).
 - [ ] Screenshots + live demo link in README once deployed (real ones only).
-- [ ] Dependabot config (`.github/dependabot.yml`) — also needs Bo to add
-      manually if workflow-folder permission stays blocked.
