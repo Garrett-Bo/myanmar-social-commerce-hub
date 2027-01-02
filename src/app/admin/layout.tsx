@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { BarChart3, LayoutDashboard, Receipt, Store } from 'lucide-react';
+import { BarChart3, LayoutDashboard, LifeBuoy, Receipt, Store } from 'lucide-react';
 import { requireAdmin } from '@/lib/admin';
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
@@ -23,6 +23,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
             </Link>
             <Link href="/admin/billing" className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 font-medium text-slate-700 hover:bg-white">
               <Receipt className="h-4 w-4" /> Billing
+            </Link>
+            <Link href="/admin/support" className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 font-medium text-slate-700 hover:bg-white">
+              <LifeBuoy className="h-4 w-4" /> Support
             </Link>
             <Link href="/admin/analytics" className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 font-medium text-slate-700 hover:bg-white">
               <BarChart3 className="h-4 w-4" /> Analytics

@@ -1,7 +1,7 @@
 'use client';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Upload, ScanLine, CheckCircle2, AlertTriangle, HelpCircle, Check } from 'lucide-react';
-import { apiPatch, apiPost } from '@/lib/client-api';
+import { apiJson, apiPatch, apiPost } from '@/lib/client-api';
 import type { Order, PaymentSlip } from '@/types';
 
 /** Exact-amount match, no tolerance (mirrors src/lib/data/slips.ts). */
@@ -39,6 +39,24 @@ export function SlipPanel({ shopId, order, conversationId, onConfirm }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [history, setHistory] = useState<{
+    slips: { id: string; method: string; amount_mmk: number | string | null;
+             status: string; transaction_id: string | null;
+             reject_reason: string | null; created_at: string }[];
+    events: { id: string; event_type: string; detail: string | null; created_at: string }[];
+    balance: { confirmedPaidMmk: number; pendingMmk: number;
+               balanceDueMmk: number; overpaidMmk: number; state: string } | null;
+  } | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [requestMessage, setRequestMessage] = useState('');
+
+  async function loadHistory() {
+    if (!order?.id) return;
+    try {
+      setHistory(await apiJson(`/api/slips?shopId=${encodeURIComponent(shopId)}&orderId=${encodeURIComponent(order.id)}`));
+    } catch { /* history is additive; entry form still works */ }
+  }
+  useEffect(() => { void loadHistory(); }, [order?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const amountNum = Number(amount.replace(/[^0-9.]/g, '')) || null;
   const totalNum = Number(expectedTotal.replace(/[^0-9.]/g, '')) || null;
@@ -97,6 +115,7 @@ export function SlipPanel({ shopId, order, conversationId, onConfirm }: {
         await apiPatch('/api/slips', { slipId: slip.id, status: 'confirmed', shopId });
       }
       setSaved(true);
+      void loadHistory();
       setNote(confirm ? 'Slip confirmed and order confirmed.' : 'Slip details saved for review.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save slip');
@@ -158,6 +177,107 @@ export function SlipPanel({ shopId, order, conversationId, onConfirm }: {
           {match === 'manual_review' && 'Enter the slip amount to check it against the order total.'}
         </span>
       </div>
+
+      {history?.balance && (
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm space-y-1">
+          <p className="font-bold text-slate-900">
+            Paid (confirmed slips): {history.balance.confirmedPaidMmk.toLocaleString()} MMK
+            {history.balance.pendingMmk > 0 && ` · pending ${history.balance.pendingMmk.toLocaleString()} MMK`}
+          </p>
+          {history.balance.state === 'partial' && (
+            <p className="font-semibold text-amber-800">
+              Partial payment — balance due {history.balance.balanceDueMmk.toLocaleString()} MMK.
+              Record the next slip when the customer pays the rest.
+            </p>
+          )}
+          {history.balance.state === 'overpaid' && (
+            <p className="font-semibold text-red-700">
+              Overpaid by {history.balance.overpaidMmk.toLocaleString()} MMK — refund or credit the difference.
+            </p>
+          )}
+          {history.balance.state === 'paid' && (
+            <p className="font-semibold text-emerald-700">Fully paid.</p>
+          )}
+          {history.balance.state === 'unpaid' && (
+            <p className="text-slate-600">No confirmed slip yet. Balance due {history.balance.balanceDueMmk.toLocaleString()} MMK.</p>
+          )}
+        </div>
+      )}
+
+      {history && history.slips.length > 0 && (
+        <div className="space-y-1.5">
+          <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Slip history (data only)</h4>
+          {history.slips.map((slip) => (
+            <div key={slip.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white border border-slate-200 px-3 py-2 text-xs">
+              <span className="font-medium text-slate-800">
+                {slip.method.toUpperCase()} · {slip.amount_mmk == null ? '—' : `${Number(slip.amount_mmk).toLocaleString()} MMK`}
+                {slip.transaction_id ? ` · txn ${slip.transaction_id}` : ''}
+                <span className="block text-slate-400">{String(slip.created_at).slice(0, 19)}</span>
+                {slip.reject_reason && <span className="block text-red-700">Rejected: {slip.reject_reason}</span>}
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 font-bold capitalize">{slip.status}</span>
+                {slip.status === 'pending' && (
+                  <button type="button" disabled={busy}
+                    onClick={async () => {
+                      if (!rejectReason.trim()) { setError('Type a reject reason first.'); return; }
+                      try {
+                        await apiPatch('/api/slips', {
+                          slipId: slip.id, status: 'rejected', shopId,
+                          rejectReason: rejectReason.trim() });
+                        setRejectReason(''); void loadHistory();
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Could not reject slip');
+                      }
+                    }}
+                    className="min-h-11 rounded-lg border border-red-300 px-2.5 font-semibold text-red-700">
+                    Reject
+                  </button>
+                )}
+              </span>
+            </div>
+          ))}
+          <input value={rejectReason} onChange={(e) => setRejectReason(e.target.value)}
+            placeholder="Reject reason (shown in history, e.g. amount does not match)"
+            className={inputCls} />
+          {history.events.length > 0 && (
+            <ul className="text-xs text-slate-500 space-y-0.5">
+              {history.events.map((e) => (
+                <li key={e.id}>{String(e.created_at).slice(0, 19)} · {e.event_type.replace(/_/g, ' ')}
+                  {e.detail ? ` — ${e.detail}` : ''}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={busy}
+          onClick={async () => {
+            try {
+              const { message } = await apiPatch<{ message: string }>('/api/slips', {
+                action: 'requestNew', shopId, orderId: order?.id,
+                conversationId, reason: rejectReason.trim() || undefined });
+              setRequestMessage(message);
+              void loadHistory();
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'Could not request a new slip');
+            }
+          }}
+          className="min-h-11 px-4 rounded-lg border border-amber-300 bg-amber-50 text-sm font-semibold text-amber-900">
+          Request new slip
+        </button>
+      </div>
+      {requestMessage && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 space-y-2">
+          <p>{requestMessage}</p>
+          <button type="button"
+            onClick={() => void navigator.clipboard?.writeText(requestMessage)}
+            className="min-h-11 rounded-lg bg-white border border-amber-300 px-3 text-xs font-semibold">
+            Copy message to send the customer
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busy} onClick={() => void save(false)}
