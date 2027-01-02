@@ -3,18 +3,15 @@ import 'server-only';
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { AuthError, requireShopMember } from '@/lib/auth/require';
 import type { PaymentSlip } from '@/types';
+import { matchSlipAmount as matchSlipAmountPure, slipBalance } from '@/lib/enhancements';
 
 /** True when DATABASE_URL is set (real mode, not demo). */
 export const isRealDataConfigured = isDbConfigured();
 
-/** Exact-amount match against the order total. No tolerance: a slip for a
- *  different amount is a mismatch the seller must look at, never auto-pass. */
-export function matchSlipAmount(
-  amountMmk: number | null | undefined, orderTotalMmk: number | null | undefined,
-): PaymentSlip['matchStatus'] {
-  if (!amountMmk || !orderTotalMmk) return 'manual_review';
-  return Math.round(amountMmk) === Math.round(orderTotalMmk) ? 'matched' : 'mismatch';
-}
+/** Exact-amount match against the order total (pure logic in
+ *  src/lib/enhancements.ts so unit tests can import it without
+ *  server-only). No tolerance. */
+export const matchSlipAmount = matchSlipAmountPure;
 
 /** Store slip metadata only — extracted data, never the screenshot image
  *  (the receiving account's own transaction record is the proof). */
@@ -71,6 +68,7 @@ export async function savePaymentSlip(
 
 export async function setSlipStatus(
   slipId: string, status: PaymentSlip['status'], shopId?: string,
+  rejectReason?: string,
 ): Promise<void> {
   if (!isDbConfigured() || slipId.startsWith('demo-')) return;
   // Resolve the slip's shop (id only, no slip content), then require
@@ -87,12 +85,84 @@ export async function setSlipStatus(
   if ((status === 'confirmed' || status === 'rejected') && role !== 'owner') {
     throw new AuthError(403, 'Only the shop owner can confirm or reject payment slips.');
   }
-  await query(
+  if (status === 'rejected' && !rejectReason?.trim()) {
+    throw new AuthError(400, 'Give a reject reason so the customer knows what to fix.');
+  }
+  const updated = await queryOne<{ order_id: string | null; amount_mmk: number | string | null }>(
     `UPDATE payment_slips
         SET status = $3,
             confirmed_at = CASE WHEN $3 = 'confirmed' THEN now() ELSE NULL END,
-            confirmed_by = CASE WHEN $3 = 'confirmed' THEN $4::uuid ELSE NULL END
-      WHERE id = $1 AND shop_id = $2`,
-    [slipId, slip.shop_id, status, user.id],
+            confirmed_by = CASE WHEN $3 = 'confirmed' THEN $4::uuid ELSE NULL END,
+            reject_reason = CASE WHEN $3 = 'rejected' THEN $5 ELSE reject_reason END
+      WHERE id = $1 AND shop_id = $2
+      RETURNING order_id, amount_mmk`,
+    [slipId, slip.shop_id, status, user.id, rejectReason?.slice(0, 500) ?? null],
   );
+  await query(
+    `INSERT INTO payment_slip_events
+       (shop_id, slip_id, order_id, event_type, detail, amount_mmk, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [slip.shop_id, slipId, updated?.order_id ?? null,
+     status === 'confirmed' ? 'confirmed' : status === 'rejected' ? 'rejected' : 'recorded',
+     rejectReason?.slice(0, 500) ?? null,
+     updated?.amount_mmk ?? null, user.id]).catch(() => undefined);
+}
+
+/** Slip list + balance for an order (24). Confirmed slips count as paid;
+ *  partial payments leave a balance due, overpayment is flagged, never
+ *  silently absorbed. Data only — no image is stored or returned. */
+export async function listOrderSlips(shopId: string, orderId: string) {
+  if (!isDbConfigured()) return { slips: [], events: [], balance: null, demo: true };
+  await requireShopMember(shopId);
+  const order = await queryOne<{ total_mmk: number | string }>(
+    'SELECT total_mmk FROM orders WHERE id = $1 AND shop_id = $2', [orderId, shopId]);
+  if (!order) throw new Error('Order not found for this shop');
+  const [slips, events] = await Promise.all([
+    query<{ id: string; method: string; amount_mmk: number | string | null;
+            sender_name: string | null; sender_phone: string | null;
+            transaction_id: string | null; match_status: string; status: string;
+            reject_reason: string | null; requested_new_at: string | Date | null;
+            created_at: string | Date }>(
+      `SELECT id, method, amount_mmk, sender_name, sender_phone, transaction_id,
+              match_status, status, reject_reason, requested_new_at, created_at
+         FROM payment_slips WHERE shop_id = $1 AND order_id = $2
+        ORDER BY created_at DESC`, [shopId, orderId]),
+    query(
+      `SELECT id, slip_id, event_type, detail, amount_mmk, created_at
+         FROM payment_slip_events WHERE shop_id = $1 AND order_id = $2
+        ORDER BY created_at DESC LIMIT 50`, [shopId, orderId]),
+  ]);
+  const balance = slipBalance(Number(order.total_mmk),
+    slips.map((x) => ({ amountMmk: x.amount_mmk == null ? null : Number(x.amount_mmk), status: x.status })));
+  return { slips, events, balance, demo: false };
+}
+
+/** Request a new slip (24): records the request + returns the message to
+ *  send the customer. Sending itself goes through the normal inbox reply
+ *  path so a channel failure is never hidden. Owner or staff may ask. */
+export async function requestNewSlip(input: {
+  shopId: string; orderId?: string; conversationId?: string;
+  slipId?: string; reason?: string;
+}): Promise<{ message: string }> {
+  if (!isDbConfigured()) {
+    return { message: 'Demo mode: slip requests need a configured database.' };
+  }
+  const { user } = await requireShopMember(input.shopId);
+  const reason = input.reason?.trim().slice(0, 500);
+  if (input.slipId) {
+    await query(
+      `UPDATE payment_slips SET requested_new_at = now()
+        WHERE id = $1 AND shop_id = $2`, [input.slipId, input.shopId]);
+  }
+  await query(
+    `INSERT INTO payment_slip_events
+       (shop_id, slip_id, order_id, conversation_id, event_type, detail, created_by)
+     VALUES ($1, $2, $3, $4, 'new_slip_requested', $5, $6)`,
+    [input.shopId, input.slipId ?? null, input.orderId ?? null,
+     input.conversationId ?? null, reason ?? null, user.id]);
+  return {
+    message: reason
+      ? `ငွေလွှဲစလစ် အသစ်ပြန်ပို့ပေးပါရှင့်။ အကြောင်းရင်း: ${reason} (Please send a new payment slip. Reason: ${reason})`
+      : 'ငွေလွှဲစလစ် အသစ်ပြန်ပို့ပေးပါရှင့်။ (Please send a new payment slip screenshot.)',
+  };
 }

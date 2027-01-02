@@ -75,6 +75,7 @@ async function markChannel(
   shopId: string,
   channelId: string,
   patch: { last_message_at?: string; last_error?: string | null; status?: string },
+  platform?: string,
 ): Promise<void> {
   // Best-effort bookkeeping: a failed status update must not fail the send.
   try {
@@ -87,6 +88,15 @@ async function markChannel(
       [channelId, shopId, patch.last_message_at ?? null,
        patch.last_error ?? null, patch.status ?? null],
     );
+    // Channel error history for admin support (30). Detail strings are
+    // already token-free (see SendResult.detail contract above).
+    if (patch.last_error && platform) {
+      await query(
+        `INSERT INTO channel_error_events (shop_id, channel_id, platform, error)
+         VALUES ($1, $2, $3, $4)`,
+        [shopId, channelId, platform, patch.last_error.slice(0, 500)],
+      ).catch(() => undefined);
+    }
   } catch { /* ignore */ }
 }
 
@@ -258,7 +268,7 @@ export async function sendOutbound(
     await markChannel(shopId, channel.id, {
       last_error: detail.slice(0, 500),
       status: 'error',
-    });
+    }, platform);
 
     return {
       ok: false,
