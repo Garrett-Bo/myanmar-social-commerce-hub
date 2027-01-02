@@ -6,6 +6,7 @@ import { checkRateLimits } from "@/lib/auth/rate-limit";
 import { readJsonOrNull } from "@/lib/http/request";
 import type { AuthUser } from "@/lib/auth/session";
 import { isDbConfigured, query, queryOne, withTransaction } from "@/lib/db/postgres";
+import { isSmtpConfigured, sendInviteEmail } from "@/lib/auth/email";
 
 /**
  * Team invitations.
@@ -27,8 +28,10 @@ import { isDbConfigured, query, queryOne, withTransaction } from "@/lib/db/postg
  *
  * Only the SHA-256 hash of the invite token is stored (token_hash is never
  * selected into a response). The raw token is returned once, as a shareable
- * link — there is no invite-email sender yet, so the owner sends the link
- * over Viber/Messenger themselves.
+ * link, and emailed via SMTP when configured (29); without SMTP the owner
+ * sends the link over Viber/Messenger themselves.
+ * POST { action:"resend", shopId, invitationId }  rotate token + re-email
+ * PATCH { shopId, memberId, role }                owner-only role change
  *
  * Schema mapping (db/schema.sql): shop_invitations has no status column —
  * pending = accepted_at IS NULL and not expired; revoking deletes the row
@@ -144,6 +147,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
+  if (body.action === "resend") {
+    return resendInvitation(request, body);
+  }
   if (body.action === "accept") {
     try {
       return await acceptInvitation(String(body.token ?? "").trim());
@@ -278,6 +284,13 @@ async function createInvitation(
   }
 
   const origin = request.nextUrl.origin;
+  let emailDelivered = false;
+  if (isSmtpConfigured()) {
+    const shop = await queryOne<{ name: string }>(
+      "SELECT name FROM shops WHERE id = $1", [shopId]).catch(() => null);
+    emailDelivered = await sendInviteEmail(email, token, shop?.name)
+      .then(() => true).catch(() => false);
+  }
   return NextResponse.json(
     {
       invitation: {
@@ -286,6 +299,8 @@ async function createInvitation(
         status: "pending",
       },
       inviteUrl: `${origin}/invite/${token}`,
+      emailDelivered,
+      emailConfigured: isSmtpConfigured(),
     },
     { status: 201 },
   );
@@ -416,8 +431,10 @@ export async function GET(request: NextRequest) {
   if (actor instanceof NextResponse) return actor;
 
   const [members, usage] = await Promise.all([
-    query<{ id: string; user_id: string; email: string; role: string; created_at: string | Date }>(
-      `SELECT m.user_id AS id, m.user_id, u.email, m.role, m.created_at
+    query<{ id: string; user_id: string; email: string; role: string;
+            created_at: string | Date; last_active_at: string | Date | null }>(
+      `SELECT m.user_id AS id, m.user_id, u.email, m.role, m.created_at,
+              u.last_active_at
          FROM shop_members m
          JOIN users u ON u.id = m.user_id
         WHERE m.shop_id = $1
@@ -564,4 +581,92 @@ export async function DELETE(request: NextRequest) {
     [memberId, shopId],
   );
   return NextResponse.json({ ok: true, removedEmail: target.email });
+}
+
+/** Resend (29): owner only. Rotates the token (old link dies), extends
+ *  expiry 7 days, emails via SMTP when configured, returns the new link
+ *  once for manual sharing when it is not. */
+async function resendInvitation(
+  request: NextRequest, body: Record<string, unknown>,
+) {
+  const shopId = String(body.shopId ?? "").trim();
+  const invitationId = String(body.invitationId ?? "").trim();
+  if (!shopId || !invitationId) {
+    return NextResponse.json(
+      { error: "shopId and invitationId are required." }, { status: 400 });
+  }
+  const actor = await requireMember(shopId, ["owner"]);
+  if (actor instanceof NextResponse) return actor;
+  const limit = checkRateLimits([
+    { key: `invite-resend:shop:${shopId}`, limit: 20, windowMs: 60 * 60 * 1000 },
+  ]);
+  if (!limit.ok) {
+    return NextResponse.json({ error: "Too many resends. Try again later." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSec) } });
+  }
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000);
+  const invitation = await queryOne<{ id: string; email: string; role: string }>(
+    `UPDATE shop_invitations
+        SET token_hash = $3, expires_at = $4
+      WHERE id = $1 AND shop_id = $2 AND accepted_at IS NULL
+      RETURNING id, email, role`,
+    [invitationId, shopId, hashToken(token), expiresAt]).catch(() => null);
+  if (!invitation) {
+    return NextResponse.json({ error: "Invitation not found." }, { status: 404 });
+  }
+  let emailDelivered = false;
+  if (isSmtpConfigured()) {
+    const shop = await queryOne<{ name: string }>(
+      "SELECT name FROM shops WHERE id = $1", [shopId]).catch(() => null);
+    emailDelivered = await sendInviteEmail(invitation.email, token, shop?.name)
+      .then(() => true).catch(() => false);
+  }
+  return NextResponse.json({
+    ok: true,
+    inviteUrl: `${request.nextUrl.origin}/invite/${token}`,
+    emailDelivered,
+    emailConfigured: isSmtpConfigured(),
+    expiresAt,
+  });
+}
+
+/** Role change (29): owner only. Promote staff to owner or demote an
+ *  owner to staff, but never demote the last owner or yourself. */
+export async function PATCH(request: NextRequest) {
+  const body = await readJsonOrNull(request, 16 * 1024);
+  if (!body) {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+  const shopId = String(body.shopId ?? "").trim();
+  const memberId = String(body.memberId ?? "").trim();
+  const role = String(body.role ?? "").trim();
+  if (!shopId || !memberId || !["owner", "staff"].includes(role)) {
+    return NextResponse.json(
+      { error: "shopId, memberId and role (owner|staff) are required." },
+      { status: 400 });
+  }
+  const actor = await requireMember(shopId, ["owner"]);
+  if (actor instanceof NextResponse) return actor;
+  if (memberId === actor.userId && role !== "owner") {
+    return NextResponse.json(
+      { error: "You cannot demote yourself." }, { status: 403 });
+  }
+  const target = await queryOne<{ role: string; owners: number }>(
+    `SELECT m.role,
+            (SELECT COUNT(*)::int FROM shop_members
+              WHERE shop_id = $2 AND role = 'owner') AS owners
+       FROM shop_members m WHERE m.user_id = $1 AND m.shop_id = $2`,
+    [memberId, shopId]).catch(() => null);
+  if (!target) {
+    return NextResponse.json({ error: "Member not found." }, { status: 404 });
+  }
+  if (target.role === "owner" && role === "staff" && target.owners <= 1) {
+    return NextResponse.json(
+      { error: "A shop must keep at least one owner." }, { status: 403 });
+  }
+  await query(
+    "UPDATE shop_members SET role = $3 WHERE user_id = $1 AND shop_id = $2",
+    [memberId, shopId, role]);
+  return NextResponse.json({ ok: true, memberId, role });
 }

@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { readJsonOrNull } from '@/lib/http/request';
 import { AuthError } from '@/lib/auth/require';
-import { listDeliveryFees, upsertDeliveryFee, seedDeliveryFees } from '@/lib/data/delivery';
+import {
+  deleteDeliveryFee, listDeliveryFees, upsertDeliveryFee, seedDeliveryFees,
+} from '@/lib/data/delivery';
 import type { DeliveryFee } from '@/types';
 
 export const runtime = 'nodejs';
@@ -33,5 +35,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ fee: await upsertDeliveryFee(body.fee) });
     }
     return NextResponse.json({ error: 'A fee with shopId and township is required.' }, { status: 400 });
+  } catch (err) { return fail(err); }
+}
+
+/** DELETE { shopId, feeId } — remove a township fee row (26, owner only). */
+export async function DELETE(request: Request) {
+  try {
+    const body = ((await readJsonOrNull(request, 16 * 1024)) ?? {}) as {
+      shopId?: string; feeId?: string;
+    };
+    if (!body.shopId || !body.feeId) {
+      return NextResponse.json({ error: 'shopId and feeId are required.' }, { status: 400 });
+    }
+    await deleteDeliveryFee(body.shopId, body.feeId);
+    return NextResponse.json({ ok: true });
   } catch (err) { return fail(err); }
 }
