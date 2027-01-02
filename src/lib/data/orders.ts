@@ -6,7 +6,7 @@ import { AuthError, requireShopMember } from '@/lib/auth/require';
 import {
   bulkStatusAllowed, canTransitionOrder, orderStatusNeedsOwner, type PageParams,
 } from '@/lib/enhancements';
-import { db } from '@/lib/db';
+import { demoDb as db } from '@/lib/demo/demo-db';
 
 /**
  * Data layer: orders (server-only).

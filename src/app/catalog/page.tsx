@@ -5,7 +5,9 @@ import { useAuth } from '@/context/auth-context';
 import { apiJson, apiPatch, apiPost } from '@/lib/client-api';
 import { Product } from '@/types';
 import { exportProductsToCsv, parseGoogleSheetCsv } from '@/lib/google-sheets';
-// CSV import/export only: there is no Google Sheets connection or live sync.
+// CSV import/export always works. Sheets API sync is env-gated server-side
+// (topic 40): the button below reports the honest disabled reason until
+// the deployment is configured with Google credentials.
 import { toBurmeseNumerals } from '@/lib/burmese-converter';
 import {
   Package,
@@ -308,24 +310,39 @@ export default function CatalogPage() {
           <p className="text-xs text-slate-700 bg-white border border-slate-200 rounded-xl px-3 py-2">{importMessage}</p>
         )}
 
-        {/* Honest CSV panel: no Google Sheets connection exists */}
+        {/* Spreadsheet panel: CSV always; Sheets sync only when the
+            deployment has Google credentials configured (topic 40). */}
         <div className="bg-white border border-slate-200 p-4 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
               <FileSpreadsheet className="w-5 h-5" />
             </div>
             <div>
-              <p className="font-bold text-slate-900">Spreadsheet data: CSV import / export only</p>
+              <p className="font-bold text-slate-900">Spreadsheet data: CSV, plus Sheets sync when configured</p>
               <p className="text-slate-600">
-                Google Sheets is not connected and there is no live sync. Export a CSV, edit it in
-                Sheets or Excel, then Import CSV to add those products here. Editing a sheet does
-                not update this catalog by itself.
+                Export a CSV, edit it in Sheets or Excel, then Import CSV to add those products
+                here. One-way Google Sheets sync also exists, but only works after the
+                deployment owner configures Google credentials and this shop's Sheet ID;
+                until then the sync button says exactly that instead of pretending.
               </p>
             </div>
           </div>
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 shrink-0">
-            Not connected
-          </span>
+          <button
+            type="button"
+            disabled={isDemo}
+            onClick={async () => {
+              try {
+                const r = await apiPost<{ upserted: number }>(
+                  '/api/catalog/sheets-sync', { shopId: currentShop.id });
+                setImportMessage(`Sheets sync done: ${r.upserted} products updated.`);
+              } catch (err) {
+                setImportMessage(err instanceof Error ? err.message : 'Sheets sync failed.');
+              }
+            }}
+            className="min-h-11 px-4 rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold disabled:opacity-50 shrink-0"
+          >
+            Sync from Google Sheets
+          </button>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row gap-2">

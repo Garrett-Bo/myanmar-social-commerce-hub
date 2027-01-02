@@ -2,7 +2,7 @@ import 'server-only';
 
 import { normalizeBurmese } from '@/lib/burmese-converter';
 import { processCustomerMessage } from '@/lib/gemini-agent';
-import { db } from '@/lib/db';
+import { demoDb as db } from '@/lib/demo/demo-db';
 import { demoModeAllowed, isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { decryptSecret } from '@/lib/channels/secret-crypto';
 import { rowToProduct, type ProductRow } from '@/lib/data/products';
@@ -44,6 +44,7 @@ type ChannelShopRow = {
   kpay_name: string | null;
   wave_number: string | null;
   wave_name: string | null;
+  opening_hours_text: string | null;
 };
 
 type ConversationRow = {
@@ -83,7 +84,8 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
   const channelRows = await query<ChannelShopRow>(
     `SELECT c.id AS channel_id, c.access_token,
             s.id AS shop_id, s.name AS shop_name, s.owner_email,
-            s.kpay_number, s.kpay_name, s.wave_number, s.wave_name
+            s.kpay_number, s.kpay_name, s.wave_number, s.wave_name,
+            s.opening_hours_text
        FROM channel_connections c
        JOIN shops s ON s.id = c.shop_id
       WHERE c.platform = $1 AND c.page_id = $2 AND c.is_active = true
@@ -99,7 +101,8 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     access_token: decryptSecret(channelRows[0].access_token) ?? '' };
   const shop: Shop = { id: channel.shop_id, name: channel.shop_name, ownerEmail: channel.owner_email,
     kpayNumber: channel.kpay_number ?? undefined, kpayName: channel.kpay_name ?? undefined,
-    waveNumber: channel.wave_number ?? undefined, waveName: channel.wave_name ?? undefined };
+    waveNumber: channel.wave_number ?? undefined, waveName: channel.wave_name ?? undefined,
+    openingHoursText: channel.opening_hours_text ?? undefined };
 
   // Upsert conversation, insert inbound message (idempotent on platform_message_id).
   const conv = await queryOne<ConversationRow>(

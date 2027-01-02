@@ -54,6 +54,7 @@ export default function SettingsPage() {
       kpayName: shop.kpayName,
       waveNumber: shop.waveNumber,
       waveName: shop.waveName,
+      openingHoursText: shop.openingHoursText,
       telegramChatId: shop.telegramChatId,
       telegramBotToken: shop.telegramBotToken,
     });
@@ -150,6 +151,28 @@ export default function SettingsPage() {
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* Opening hours (topic 40): answered by zero-cost rule replies */}
+          <div className="bg-white p-4 sm:p-6 rounded-xl border border-slate-200 space-y-4">
+            <h2 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
+              <Sparkles className="w-4 h-4 text-amber-600" />
+              <span>Opening hours (ဆိုင်ဖွင့်ချိန်)</span>
+            </h2>
+            <p className="text-slate-500 text-[11px]">
+              Written in Burmese exactly as customers should see it, e.g.
+              "နေ့တိုင်း မနက် ၉ နာရီ – ည ၉ နာရီ". When a customer asks about
+              opening hours, the assistant replies with this text at zero AI
+              cost. Leave blank and the assistant will not invent hours.
+            </p>
+            <input
+              type="text"
+              maxLength={200}
+              value={shop.openingHoursText || ''}
+              onChange={(e) => setShop({ ...shop, openingHoursText: e.target.value })}
+              placeholder="နေ့တိုင်း မနက် ၉ နာရီ – ည ၉ နာရီ"
+              className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
+            />
           </div>
 
           {/* Legacy Telegram order alerts (not a channel connection) */}

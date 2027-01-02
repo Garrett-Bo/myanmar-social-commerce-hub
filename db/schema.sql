@@ -705,3 +705,17 @@ CREATE INDEX IF NOT EXISTS idx_channel_error_events_shop
 CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_billing_requests_created
   ON billing_requests (created_at DESC);
+
+-- -----------------------------------------------------------------------------
+-- 012 cleanup/hardening 35-40 (see db/migrations/012_cleanup_hardening_35_40.sql)
+-- -----------------------------------------------------------------------------
+-- Per-shop opening hours (40): Burmese display text answered verbatim by
+-- zero-cost rule replies. NULL/blank = not configured, never invented.
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS opening_hours_text TEXT
+  CHECK (opening_hours_text IS NULL OR char_length(opening_hours_text) <= 200);
+
+-- Session idle timeout (39): last activity stamp. NULL on rows that
+-- predate this migration; the app stamps them on first request instead
+-- of logging everyone out.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_sessions_last_seen_at ON sessions (last_seen_at);

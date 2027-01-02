@@ -52,6 +52,8 @@ export interface Shop {
   kpayName?: string;
   waveNumber?: string;
   waveName?: string;
+  /** Per-shop opening hours, Burmese display text (topic 40). */
+  openingHoursText?: string;
   geminiApiKey?: string;
   subscription?: ShopSubscription;
   createdAt?: string;

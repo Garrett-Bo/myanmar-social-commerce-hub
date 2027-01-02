@@ -3,7 +3,7 @@ import 'server-only';
 import type { Product } from '@/types';
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { requireShopMember, requireShopOwner } from '@/lib/auth/require';
-import { db } from '@/lib/db';
+import { demoDb as db } from '@/lib/demo/demo-db';
 import type { PageParams } from '@/lib/enhancements';
 
 /**

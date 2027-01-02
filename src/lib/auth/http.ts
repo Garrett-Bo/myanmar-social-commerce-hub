@@ -31,10 +31,35 @@ export function normalizeEmail(value: unknown): string | null {
   return email;
 }
 
-export function validatePassword(value: unknown): string | null {
+const COMMON_PASSWORDS = new Set([
+  'password', 'password1', 'password123', '12345678', '123456789',
+  '1234567890', 'qwerty123', 'qwertyuiop', '11111111', '00000000',
+  'iloveyou', 'letmein123', 'admin123', 'welcome1', 'monkey123',
+  'football', 'baseball', 'sunshine', 'princess', 'dragon123',
+  'myanmar123', 'yangon123', 'shweshop', 'shweshop123', 'kpay1234',
+  'abcd1234', 'abc12345', '1q2w3e4r', 'qazwsxedc', 'zxcvbnm1',
+]);
+
+/**
+ * Password policy (topic 39): at least 10 characters, not a common
+ * password, not all one character, and not the account email / its
+ * local part. Existing passwords are unaffected (login does not call
+ * this); it applies to register + reset only.
+ */
+export function validatePassword(value: unknown, email?: string | null): string | null {
   if (typeof value !== 'string') return null;
-  if (value.length < 8 || value.length > 256) return null;
+  if (value.length < 10 || value.length > 256) return null;
+  const lower = value.toLowerCase();
+  if (COMMON_PASSWORDS.has(lower)) return null;
+  if (/^(.)\1+$/.test(value)) return null;
+  if (email) {
+    const local = email.split('@')[0]?.toLowerCase();
+    if (lower === email.toLowerCase() || (local && local.length >= 4 && lower === local)) {
+      return null;
+    }
+  }
   return value;
 }
 
-export const PASSWORD_RULE_MESSAGE = 'Password must be at least 8 characters.';
+export const PASSWORD_RULE_MESSAGE =
+  'Password must be at least 10 characters and not a common password.';

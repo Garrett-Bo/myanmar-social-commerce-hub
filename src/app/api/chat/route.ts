@@ -86,8 +86,10 @@ export async function POST(req: NextRequest) {
         id: string; name: string; owner_email: string;
         kpay_number: string | null; kpay_name: string | null;
         wave_number: string | null; wave_name: string | null;
+        opening_hours_text: string | null;
       }>(
-        `SELECT id, name, owner_email, kpay_number, kpay_name, wave_number, wave_name
+        `SELECT id, name, owner_email, kpay_number, kpay_name, wave_number, wave_name,
+                opening_hours_text
            FROM shops WHERE id = $1`,
         [shopId],
       );
@@ -109,6 +111,7 @@ export async function POST(req: NextRequest) {
           kpayName: shopRow.kpay_name ?? undefined,
           waveNumber: shopRow.wave_number ?? undefined,
           waveName: shopRow.wave_name ?? undefined,
+          openingHoursText: shopRow.opening_hours_text ?? undefined,
         };
       }
       products = productRows.map(rowToProduct);
