@@ -54,9 +54,9 @@ Seed accounts — **change these passwords before any real deployment**
 | `owner@demo.shop` | `Demo123!` | owner of Demo Shop (3 products, 2 orders, 1 conversation) |
 
 `db/schema.sql` is the canonical full schema (shapes from migrations
-001-008 minus `auth.users`/RLS). `supabase/migrations/009_own_auth.sql` is
-the same content for sequence continuity. Do **not** apply either on top of
-a live Supabase database — use a fresh Postgres.
+001-008 minus `auth.users`/RLS). `db/migrations/009_billing_request_methods.sql` widens
+`billing_requests.method` on pre-existing databases. Do **not** apply the
+schema on top of a live Supabase database — use a fresh Postgres.
 
 ## How auth works
 
