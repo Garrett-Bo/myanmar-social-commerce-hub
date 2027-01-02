@@ -12,7 +12,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
           <div>
             <h1 className="text-base font-bold text-slate-900">ShweShop Admin</h1>
-            <p className="text-xs text-slate-500">{admin === 'demo' ? 'Demo preview — connect Supabase for live data' : admin}</p>
+            <p className="text-xs text-slate-500">{admin === 'demo' ? 'Demo preview — set DATABASE_URL for live data' : admin}</p>
           </div>
           <nav className="flex gap-1 text-sm">
             <Link href="/admin" className="flex min-h-11 items-center gap-1.5 rounded-lg px-3 font-medium text-slate-700 hover:bg-white">

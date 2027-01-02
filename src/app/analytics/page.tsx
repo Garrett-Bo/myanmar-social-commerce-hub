@@ -11,7 +11,7 @@ import {
   ShoppingBag,
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
-import { createClient } from "@/lib/supabase/client";
+import { apiJson } from "@/lib/client-api";
 import {
   DEMO_LABEL,
   barPercent,
@@ -22,7 +22,6 @@ import {
   summarizeSeller,
   topProducts,
   townshipDemand,
-  windowStartIso,
   type AiUsageRow,
   type ConversationRow,
   type OrderRow,
@@ -60,46 +59,19 @@ export default function AnalyticsPage() {
       }
 
       setState({ kind: "loading" });
-      const supabase = createClient();
-      const since = windowStartIso(WINDOW_DAYS);
-
-      const [conversations, aiUsage, orders] = await Promise.all([
-        supabase
-          .from("conversations")
-          .select("id, created_at")
-          .eq("shop_id", currentShop.id)
-          .gte("created_at", since),
-        supabase
-          .from("ai_usage_events")
-          .select("cost_mmk, created_at")
-          .eq("shop_id", currentShop.id)
-          .gte("created_at", since),
-        supabase
-          .from("orders")
-          .select("items, total_mmk, township, status, created_at")
-          .eq("shop_id", currentShop.id)
-          .gte("created_at", since)
-          .order("created_at", { ascending: false }),
-      ]);
-
-      if (cancelled) return;
-      const failed = [conversations, aiUsage, orders].find((r) => r.error);
-      if (failed?.error) {
+      try {
+        const rows = await apiJson<Rows>(
+          `/api/analytics?shopId=${encodeURIComponent(currentShop.id)}&days=${WINDOW_DAYS}`,
+        );
+        if (cancelled) return;
+        setState({ kind: "ready", rows });
+      } catch (err) {
+        if (cancelled) return;
         setState({
           kind: "error",
-          message: `Could not load analytics: ${failed.error.message}`,
+          message: `Could not load analytics: ${err instanceof Error ? err.message : "try again"}`,
         });
-        return;
       }
-
-      setState({
-        kind: "ready",
-        rows: {
-          conversations: (conversations.data ?? []) as ConversationRow[],
-          aiUsage: (aiUsage.data ?? []) as AiUsageRow[],
-          orders: (orders.data ?? []) as OrderRow[],
-        },
-      });
     }
 
     void load();

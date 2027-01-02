@@ -39,7 +39,7 @@ export async function GET(req: NextRequest) {
 
 // Facebook Messenger Inbound Message Receiver & Outbound Dispatcher (POST)
 // Phase 4: processes ALL entry[].messaging[] events, dedupes by message mid,
-// stores conversation/message in Supabase (real mode), AI reply dispatched via
+// stores conversation/message in Postgres (real mode), AI reply dispatched via
 // Graph API when a token exists. Always 200 after signature verification so
 // Meta does not retry-storm; failures are logged.
 export async function POST(req: NextRequest) {

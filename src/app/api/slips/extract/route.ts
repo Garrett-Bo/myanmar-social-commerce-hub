@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireShopMember } from '@/lib/supabase/require-shop-member';
+import { tryRequireShopMember } from '@/lib/auth/require';
+import { isDbConfigured } from '@/lib/db/postgres';
 import { extractSlipWithVision, getAiProviderConfig } from '@/lib/ai/provider';
 import { matchSlipAmount } from '@/lib/data/slips';
 import { logAiUsage } from '@/lib/admin';
@@ -17,18 +18,17 @@ export async function POST(req: NextRequest) {
   try {
     const { shopId, imageBase64, mimeType, orderTotalMmk } = await req.json();
     const cfg = getAiProviderConfig();
-    const supabaseConfigured = Boolean(
-      process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+    const dbConfigured = isDbConfigured();
 
     if (!cfg.configured) {
       return NextResponse.json({ configured: false, provider: cfg.provider, extracted: null,
         message: 'AI slip reading is not configured (set AI_PROVIDER + provider API key). Enter the slip details manually.' });
     }
-    if (!supabaseConfigured) {
+    if (!dbConfigured) {
       return NextResponse.json({ configured: false, provider: cfg.provider, extracted: null,
-        message: 'Demo mode: AI slip reading needs Supabase + a signed-in shop member. Enter details manually.' });
+        message: 'Demo mode: AI slip reading needs a configured database + a signed-in shop member. Enter details manually.' });
     }
-    const member = shopId ? await requireShopMember(shopId) : null;
+    const member = shopId ? await tryRequireShopMember(shopId) : null;
     if (!member) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     if (typeof imageBase64 !== 'string' || !imageBase64 || imageBase64.length > MAX_BASE64_CHARS) {

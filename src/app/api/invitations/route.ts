@@ -1,25 +1,38 @@
 import { createHash, randomBytes } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { canAddSeat, paidSeats } from "@/lib/limits";
-import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { AuthError, requireShopMember, requireUser } from "@/lib/auth/require";
+import type { AuthUser } from "@/lib/auth/session";
+import { isDbConfigured, query, queryOne, withTransaction } from "@/lib/db/postgres";
 
 /**
  * Team invitations.
  *
- * POST   { shopId, email, role }        invite (owner/admin). Seat limit is
- *                                        enforced counting members + pending
- *                                        invites against paid_seats (default 1).
+ * POST   { shopId, email, role }        invite (owner only — shop_members
+ *                                        roles are owner|staff; an "admin"
+ *                                        invitation joins as staff).
+ *                                        Seat limit is enforced counting
+ *                                        members + pending invites against
+ *                                        paid_seats (default 1).
  *        { action: "accept", token }    accept; requires a signed-in user
  *                                        whose email matches the invitation.
  * GET    ?shopId=…                       members + pending invitations + seat usage.
  *        ?token=…                        invitation preview for the accept page
  *                                        (the token itself is the credential).
- * DELETE { shopId, memberId }            remove staff (owner only, never the owner).
- *        { shopId, invitationId }        revoke a pending invitation (owner/admin).
+ * DELETE { shopId, memberId }            remove staff (owner only, never the
+ *                                        owner; memberId is the user id).
+ *        { shopId, invitationId }        revoke a pending invitation (owner).
  *
- * Only the SHA-256 hash of the invite token is stored. The raw token is
- * returned once, as a shareable link — there is no invite-email sender yet,
- * so the owner sends the link over Viber/Messenger themselves.
+ * Only the SHA-256 hash of the invite token is stored (token_hash is never
+ * selected into a response). The raw token is returned once, as a shareable
+ * link — there is no invite-email sender yet, so the owner sends the link
+ * over Viber/Messenger themselves.
+ *
+ * Schema mapping (db/schema.sql): shop_invitations has no status column —
+ * pending = accepted_at IS NULL and not expired; revoking deletes the row
+ * so the email can be re-invited. Invitation role 'staff' is stored as
+ * 'member' (the schema's check) and mapped back in responses.
+ * Demo mode (no DATABASE_URL): 503, nothing stored.
  */
 
 export const dynamic = "force-dynamic";
@@ -35,9 +48,18 @@ function isEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
+/** API role -> stored shop_invitations.role */
+function storedRole(role: string): string {
+  return role === "staff" ? "member" : role;
+}
+/** Stored role -> API role */
+function apiRole(role: string): string {
+  return role === "member" ? "staff" : role;
+}
+
 interface Actor {
   userId: string;
-  email: string | null;
+  email: string;
   role: string;
 }
 
@@ -45,59 +67,61 @@ async function requireMember(
   shopId: string,
   roles?: string[],
 ): Promise<Actor | NextResponse> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Sign in required." }, { status: 401 });
-  }
-  const admin = createAdminClient();
-  const { data: member } = await admin
-    .from("shop_members")
-    .select("role, email")
-    .eq("shop_id", shopId)
-    .eq("user_id", user.id)
-    .maybeSingle();
-  if (!member) {
+  if (!isDbConfigured()) {
     return NextResponse.json(
-      { error: "You are not a member of this shop." },
-      { status: 403 },
+      { error: "Demo mode: invitations need a configured database.", demo: true },
+      { status: 503 },
     );
   }
-  if (roles && !roles.includes(member.role)) {
-    return NextResponse.json(
-      { error: `Only ${roles.join(" or ")} can do this.` },
-      { status: 403 },
-    );
+  try {
+    const { user, role } = await requireShopMember(shopId);
+    if (roles && !roles.includes(role)) {
+      return NextResponse.json(
+        { error: `Only ${roles.join(" or ")} can do this.` },
+        { status: 403 },
+      );
+    }
+    return { userId: user.id, email: user.email, role };
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    throw err;
   }
-  return { userId: user.id, email: user.email ?? member.email ?? null, role: member.role };
 }
 
 async function seatUsage(shopId: string) {
-  const admin = createAdminClient();
-  const nowIso = new Date().toISOString();
-  const [{ data: subscription }, members, pending] = await Promise.all([
-    admin
-      .from("shop_subscriptions")
-      .select("paid_seats, status, current_period_end, ai_paused, grace_ends_at")
-      .eq("shop_id", shopId)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    admin
-      .from("shop_members")
-      .select("id", { count: "exact", head: true })
-      .eq("shop_id", shopId),
-    admin
-      .from("shop_invitations")
-      .select("id", { count: "exact", head: true })
-      .eq("shop_id", shopId)
-      .eq("status", "pending")
-      .gt("expires_at", nowIso),
-  ]);
-  const memberCount = members.count ?? 0;
-  const pendingCount = pending.count ?? 0;
+  const row = await queryOne<{
+    paid_seats: number | null;
+    status: string | null;
+    current_period_end: string | Date | null;
+    ai_paused: boolean | null;
+    grace_ends_at: string | Date | null;
+    member_count: number;
+    pending_count: number;
+  }>(
+    `SELECT sub.paid_seats, sub.status, sub.current_period_end,
+            sub.ai_paused, sub.grace_ends_at,
+            (SELECT COUNT(*)::int FROM shop_members m
+              WHERE m.shop_id = $1) AS member_count,
+            (SELECT COUNT(*)::int FROM shop_invitations i
+              WHERE i.shop_id = $1 AND i.accepted_at IS NULL
+                AND i.expires_at > now()) AS pending_count
+       FROM (SELECT $1::uuid AS shop_id) base
+       LEFT JOIN shop_subscriptions sub ON sub.shop_id = base.shop_id`,
+    [shopId],
+  );
+  const subscription = row
+    ? {
+        paid_seats: row.paid_seats,
+        status: row.status,
+        current_period_end: row.current_period_end,
+        ai_paused: row.ai_paused,
+        grace_ends_at: row.grace_ends_at,
+      }
+    : null;
+  const memberCount = row?.member_count ?? 0;
+  const pendingCount = row?.pending_count ?? 0;
   return {
     subscription,
     memberCount,
@@ -142,17 +166,15 @@ async function createInvitation(
     );
   }
 
-  const actor = await requireMember(shopId, ["owner", "admin"]);
+  const actor = await requireMember(shopId, ["owner"]);
   if (actor instanceof NextResponse) return actor;
 
-  const admin = createAdminClient();
-
-  const { data: existingMember } = await admin
-    .from("shop_members")
-    .select("id")
-    .eq("shop_id", shopId)
-    .ilike("email", email.replace(/[%_\\]/g, (ch) => `\\${ch}`))
-    .maybeSingle();
+  const existingMember = await queryOne<{ user_id: string }>(
+    `SELECT m.user_id FROM shop_members m
+       JOIN users u ON u.id = m.user_id
+      WHERE m.shop_id = $1 AND lower(u.email) = $2`,
+    [shopId, email],
+  );
   if (existingMember) {
     return NextResponse.json(
       { error: "That email is already a member of this shop." },
@@ -160,14 +182,20 @@ async function createInvitation(
     );
   }
 
-  const { data: existingInvite } = await admin
-    .from("shop_invitations")
-    .select("id, expires_at")
-    .eq("shop_id", shopId)
-    .ilike("email", email.replace(/[%_\\]/g, (ch) => `\\${ch}`))
-    .eq("status", "pending")
-    .gt("expires_at", new Date().toISOString())
-    .maybeSingle();
+  // Expired invitations still occupy the (shop_id, lower(email)) pending
+  // unique index, so clear them before checking / inserting.
+  await query(
+    `DELETE FROM shop_invitations
+      WHERE shop_id = $1 AND lower(email) = $2
+        AND accepted_at IS NULL AND expires_at <= now()`,
+    [shopId, email],
+  );
+  const existingInvite = await queryOne<{ id: string }>(
+    `SELECT id FROM shop_invitations
+      WHERE shop_id = $1 AND lower(email) = $2
+        AND accepted_at IS NULL AND expires_at > now()`,
+    [shopId, email],
+  );
   if (existingInvite) {
     return NextResponse.json(
       { error: "A pending invitation for that email already exists. Revoke it first to resend." },
@@ -192,23 +220,33 @@ async function createInvitation(
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(
     Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000,
-  ).toISOString();
+  );
 
-  const { data: invitation, error } = await admin
-    .from("shop_invitations")
-    .insert({
-      shop_id: shopId,
-      email,
-      role,
-      token_hash: hashToken(token),
-      status: "pending",
-      invited_by: actor.email,
-      expires_at: expiresAt,
-    })
-    .select("id, email, role, status, expires_at, created_at")
-    .single();
-
-  if (error) {
+  let invitation: {
+    id: string; email: string; role: string;
+    expires_at: string | Date; created_at: string | Date;
+  } | null;
+  try {
+    invitation = await queryOne(
+      `INSERT INTO shop_invitations
+         (shop_id, email, role, token_hash, invited_by, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, email, role, expires_at, created_at`,
+      [shopId, email, storedRole(role), hashToken(token), actor.userId, expiresAt],
+    );
+  } catch (err) {
+    if ((err as { code?: string })?.code === "23505") {
+      return NextResponse.json(
+        { error: "A pending invitation for that email already exists. Revoke it first to resend." },
+        { status: 409 },
+      );
+    }
+    return NextResponse.json(
+      { error: "Could not create the invitation. Please try again." },
+      { status: 500 },
+    );
+  }
+  if (!invitation) {
     return NextResponse.json(
       { error: "Could not create the invitation. Please try again." },
       { status: 500 },
@@ -217,7 +255,14 @@ async function createInvitation(
 
   const origin = request.nextUrl.origin;
   return NextResponse.json(
-    { invitation, inviteUrl: `${origin}/invite/${token}` },
+    {
+      invitation: {
+        ...invitation,
+        role: apiRole(invitation.role),
+        status: "pending",
+      },
+      inviteUrl: `${origin}/invite/${token}`,
+    },
     { status: 201 },
   );
 }
@@ -226,39 +271,44 @@ async function acceptInvitation(token: string) {
   if (!token) {
     return NextResponse.json({ error: "Invite token is required." }, { status: 400 });
   }
-
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user?.email) {
+  if (!isDbConfigured()) {
     return NextResponse.json(
-      { error: "Sign in with the invited email address to accept." },
-      { status: 401 },
+      { error: "Demo mode: invitations need a configured database.", demo: true },
+      { status: 503 },
     );
   }
 
-  const admin = createAdminClient();
-  const { data: invitation } = await admin
-    .from("shop_invitations")
-    .select("*")
-    .eq("token_hash", hashToken(token))
-    .maybeSingle();
+  let user: AuthUser;
+  try {
+    user = await requireUser();
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return NextResponse.json(
+        { error: "Sign in with the invited email address to accept." },
+        { status: 401 },
+      );
+    }
+    throw err;
+  }
 
+  const invitation = await queryOne<{
+    id: string; shop_id: string; email: string; role: string;
+    expires_at: string | Date; accepted_at: string | Date | null;
+  }>(
+    `SELECT id, shop_id, email, role, expires_at, accepted_at
+       FROM shop_invitations WHERE token_hash = $1`,
+    [hashToken(token)],
+  );
   if (!invitation) {
     return NextResponse.json({ error: "This invite link is not valid." }, { status: 404 });
   }
-  if (invitation.status !== "pending") {
+  if (invitation.accepted_at) {
     return NextResponse.json(
-      { error: `This invitation was already ${invitation.status}.` },
+      { error: "This invitation was already accepted." },
       { status: 409 },
     );
   }
   if (new Date(invitation.expires_at).getTime() < Date.now()) {
-    await admin
-      .from("shop_invitations")
-      .update({ status: "expired" })
-      .eq("id", invitation.id);
     return NextResponse.json(
       { error: "This invitation has expired. Ask the shop owner for a new link." },
       { status: 410 },
@@ -273,12 +323,10 @@ async function acceptInvitation(token: string) {
     );
   }
 
-  const { data: alreadyMember } = await admin
-    .from("shop_members")
-    .select("id, role")
-    .eq("shop_id", invitation.shop_id)
-    .eq("user_id", user.id)
-    .maybeSingle();
+  const alreadyMember = await queryOne<{ role: string }>(
+    "SELECT role FROM shop_members WHERE shop_id = $1 AND user_id = $2",
+    [invitation.shop_id, user.id],
+  );
 
   if (!alreadyMember) {
     // The pending invite reserved a seat, so members alone must be under the
@@ -295,29 +343,28 @@ async function acceptInvitation(token: string) {
         { status: 403 },
       );
     }
-    const { error: insertError } = await admin.from("shop_members").insert({
-      shop_id: invitation.shop_id,
-      user_id: user.id,
-      email: user.email.toLowerCase(),
-      role: invitation.role,
-    });
-    if (insertError) {
-      return NextResponse.json(
-        { error: "Could not join the shop. Please try again." },
-        { status: 500 },
-      );
-    }
   }
 
-  await admin
-    .from("shop_invitations")
-    .update({ status: "accepted", accepted_at: new Date().toISOString() })
-    .eq("id", invitation.id);
+  // Join + mark accepted atomically. shop_members roles are owner|staff,
+  // so an "admin" invitation also joins as staff.
+  await withTransaction(async (client) => {
+    await client.query(
+      `INSERT INTO shop_members (user_id, shop_id, role)
+       VALUES ($1, $2, 'staff')
+       ON CONFLICT (user_id, shop_id) DO NOTHING`,
+      [user.id, invitation.shop_id],
+    );
+    await client.query(
+      `UPDATE shop_invitations SET accepted_at = now()
+        WHERE id = $1 AND shop_id = $2 AND accepted_at IS NULL`,
+      [invitation.id, invitation.shop_id],
+    );
+  });
 
   return NextResponse.json({
     ok: true,
     shopId: invitation.shop_id,
-    role: alreadyMember?.role ?? invitation.role,
+    role: alreadyMember?.role ?? "staff",
   });
 }
 
@@ -332,30 +379,43 @@ export async function GET(request: NextRequest) {
   const actor = await requireMember(shopId);
   if (actor instanceof NextResponse) return actor;
 
-  const admin = createAdminClient();
-  const [{ data: members }, usage] = await Promise.all([
-    admin
-      .from("shop_members")
-      .select("id, user_id, email, role, created_at")
-      .eq("shop_id", shopId)
-      .order("created_at", { ascending: true }),
+  const [members, usage] = await Promise.all([
+    query<{ id: string; user_id: string; email: string; role: string; created_at: string | Date }>(
+      `SELECT m.user_id AS id, m.user_id, u.email, m.role, m.created_at
+         FROM shop_members m
+         JOIN users u ON u.id = m.user_id
+        WHERE m.shop_id = $1
+        ORDER BY m.created_at ASC`,
+      [shopId],
+    ),
     seatUsage(shopId),
   ]);
 
-  // Pending invitations (with emails) are only shown to owner/admin.
+  // Pending invitations (with emails) are only shown to the owner.
   let invitations: unknown[] = [];
-  if (actor.role === "owner" || actor.role === "admin") {
-    const { data } = await admin
-      .from("shop_invitations")
-      .select("id, email, role, status, invited_by, expires_at, created_at")
-      .eq("shop_id", shopId)
-      .eq("status", "pending")
-      .order("created_at", { ascending: false });
-    invitations = data ?? [];
+  if (actor.role === "owner") {
+    const rows = await query<{
+      id: string; email: string; role: string;
+      invited_by: string | null;
+      expires_at: string | Date; created_at: string | Date;
+    }>(
+      `SELECT i.id, i.email, i.role, inviter.email AS invited_by,
+              i.expires_at, i.created_at
+         FROM shop_invitations i
+         LEFT JOIN users inviter ON inviter.id = i.invited_by
+        WHERE i.shop_id = $1 AND i.accepted_at IS NULL AND i.expires_at > now()
+        ORDER BY i.created_at DESC`,
+      [shopId],
+    );
+    invitations = rows.map((r) => ({
+      ...r,
+      role: apiRole(r.role),
+      status: "pending",
+    }));
   }
 
   return NextResponse.json({
-    members: members ?? [],
+    members,
     invitations,
     seatLimit: usage.limit,
     seatsUsed: usage.used,
@@ -366,29 +426,39 @@ export async function GET(request: NextRequest) {
 }
 
 async function previewInvitation(token: string) {
-  const admin = createAdminClient();
-  const { data: invitation } = await admin
-    .from("shop_invitations")
-    .select("email, role, status, expires_at, shops(name)")
-    .eq("token_hash", hashToken(token))
-    .maybeSingle();
-
+  if (!isDbConfigured()) {
+    return NextResponse.json(
+      { error: "Demo mode: invitations need a configured database.", demo: true },
+      { status: 503 },
+    );
+  }
+  const invitation = await queryOne<{
+    email: string; role: string;
+    expires_at: string | Date; accepted_at: string | Date | null;
+    shop_name: string | null;
+  }>(
+    `SELECT i.email, i.role, i.expires_at, i.accepted_at, s.name AS shop_name
+       FROM shop_invitations i
+       JOIN shops s ON s.id = i.shop_id
+      WHERE i.token_hash = $1`,
+    [hashToken(token)],
+  );
   if (!invitation) {
     return NextResponse.json({ error: "This invite link is not valid." }, { status: 404 });
   }
-  const expired =
-    invitation.status === "pending" &&
-    new Date(invitation.expires_at).getTime() < Date.now();
-  const shop = invitation.shops as { name?: string } | { name?: string }[] | null;
-  const shopName = Array.isArray(shop) ? shop[0]?.name : shop?.name;
+  const status = invitation.accepted_at
+    ? "accepted"
+    : new Date(invitation.expires_at).getTime() < Date.now()
+      ? "expired"
+      : "pending";
 
   return NextResponse.json({
     invitation: {
       email: invitation.email,
-      role: invitation.role,
-      status: expired ? "expired" : invitation.status,
+      role: apiRole(invitation.role),
+      status,
       expiresAt: invitation.expires_at,
-      shopName: shopName ?? "a ShweShop store",
+      shopName: invitation.shop_name ?? "a ShweShop store",
     },
   });
 }
@@ -410,19 +480,18 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
-  const admin = createAdminClient();
-
   if (invitationId) {
-    const actor = await requireMember(shopId, ["owner", "admin"]);
+    const actor = await requireMember(shopId, ["owner"]);
     if (actor instanceof NextResponse) return actor;
-    const { error } = await admin
-      .from("shop_invitations")
-      .update({ status: "revoked" })
-      .eq("id", invitationId)
-      .eq("shop_id", shopId)
-      .eq("status", "pending");
-    if (error) {
-      return NextResponse.json({ error: "Could not revoke the invitation." }, { status: 500 });
+    // No 'revoked' status in the schema: deleting frees the email/seat.
+    const revoked = await queryOne<{ id: string }>(
+      `DELETE FROM shop_invitations
+        WHERE id = $1 AND shop_id = $2 AND accepted_at IS NULL
+        RETURNING id`,
+      [invitationId, shopId],
+    ).catch(() => null);
+    if (!revoked) {
+      return NextResponse.json({ error: "Invitation not found." }, { status: 404 });
     }
     return NextResponse.json({ ok: true });
   }
@@ -431,12 +500,13 @@ export async function DELETE(request: NextRequest) {
   const actor = await requireMember(shopId, ["owner"]);
   if (actor instanceof NextResponse) return actor;
 
-  const { data: target } = await admin
-    .from("shop_members")
-    .select("id, user_id, email, role")
-    .eq("id", memberId)
-    .eq("shop_id", shopId)
-    .maybeSingle();
+  const target = await queryOne<{ user_id: string; email: string; role: string }>(
+    `SELECT m.user_id, u.email, m.role
+       FROM shop_members m
+       JOIN users u ON u.id = m.user_id
+      WHERE m.user_id = $1 AND m.shop_id = $2`,
+    [memberId, shopId],
+  ).catch(() => null);
   if (!target) {
     return NextResponse.json({ error: "Member not found." }, { status: 404 });
   }
@@ -453,13 +523,9 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
-  const { error } = await admin
-    .from("shop_members")
-    .delete()
-    .eq("id", memberId)
-    .eq("shop_id", shopId);
-  if (error) {
-    return NextResponse.json({ error: "Could not remove that member." }, { status: 500 });
-  }
+  await query(
+    "DELETE FROM shop_members WHERE user_id = $1 AND shop_id = $2",
+    [memberId, shopId],
+  );
   return NextResponse.json({ ok: true, removedEmail: target.email });
 }

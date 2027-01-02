@@ -2,16 +2,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { timingSafeEqual } from 'crypto';
 import { processCustomerMessage } from '@/lib/gemini-agent';
 import { INITIAL_PRODUCTS, INITIAL_SHOP } from '@/lib/store';
-import { requireShopMember } from '@/lib/supabase/require-shop-member';
-import { createClient } from '@/lib/supabase/server';
+import { tryRequireShopMember } from '@/lib/auth/require';
+import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { rowToProduct, ProductRow } from '@/lib/data/products';
 import { checkDailyAiCap, logReplyUsage } from '@/lib/ai/usage';
 import { capHoldingReply } from '@/lib/ai/rules';
 
-// Phase 2: authorised by EITHER a signed-in shop member (body.shopId, checked
+// Authorised by EITHER a signed-in shop member (body.shopId, checked
 // against shop_members) OR the trusted-server CHAT_API_KEY. The browser UI
-// must NOT embed CHAT_API_KEY; it uses the session path. Phase 3: session
-// path loads real shop/products from Supabase; API-key/demo keeps mock.
+// must NOT embed CHAT_API_KEY; it uses the session path. Session path loads
+// the real shop/products from Postgres; API-key/demo keeps the mock shop.
 
 // Simple in-memory rate limit: 20 requests/minute/IP (per instance).
 const hits = new Map<string, { count: number; resetAt: number }>();
@@ -43,24 +43,33 @@ export async function POST(req: NextRequest) {
 
     const apiKey = process.env.CHAT_API_KEY;
     const viaApiKey = Boolean(apiKey) && keyMatches(req.headers.get('x-api-key'), apiKey as string);
-    const viaSession = !viaApiKey && shopId ? await requireShopMember(shopId) : null;
+    const viaSession = !viaApiKey && shopId && isDbConfigured() ? await tryRequireShopMember(shopId) : null;
     if (!viaApiKey && !viaSession) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // Phase 3: real mode (session member + shopId) loads that shop's products
-    // from Supabase (RLS + membership already checked). Demo/API-key mode
-    // keeps the mock shop/products.
+    // Real mode (session member + shopId) loads that shop's products from
+    // Postgres, shop_id-filtered; membership was checked above. Demo /
+    // API-key mode keeps the mock shop/products.
     let shop = INITIAL_SHOP;
     let products = INITIAL_PRODUCTS;
     if (viaSession && shopId) {
-      const supabase = await createClient();
-      const { data: shopRow } = await supabase
-        .from('shops').select('*').eq('id', shopId).maybeSingle();
-      const { data: productRows, error } = await supabase
-        .from('products').select('*').eq('shop_id', shopId)
-        .eq('is_available', true);
-      if (error) throw new Error(`Failed to load shop products: ${error.message}`);
+      const shopRow = await queryOne<{
+        id: string; name: string; owner_email: string;
+        kpay_number: string | null; kpay_name: string | null;
+        wave_number: string | null; wave_name: string | null;
+      }>(
+        `SELECT id, name, owner_email, kpay_number, kpay_name, wave_number, wave_name
+           FROM shops WHERE id = $1`,
+        [shopId],
+      );
+      const productRows = await query<ProductRow>(
+        `SELECT id, shop_id, sku, name_mm, name_en, category, price_mmk,
+                stock_quantity, image_url, is_available, variants, created_at, updated_at
+           FROM products
+          WHERE shop_id = $1 AND is_available = true`,
+        [shopId],
+      );
       if (shopRow) {
         shop = {
           ...INITIAL_SHOP, id: shopRow.id, name: shopRow.name,
@@ -71,15 +80,16 @@ export async function POST(req: NextRequest) {
           waveName: shopRow.wave_name ?? undefined,
         };
       }
-      products = (productRows as ProductRow[]).map(rowToProduct);
+      products = productRows.map(rowToProduct);
     }
 
     // Human takeover: if this conversation is paused, store nothing here and
     // return no AI reply (webhook path stores inbound; see webhooks/process).
     if (viaSession && shopId && conversationId) {
-      const supabase = await createClient();
-      const { data: conv } = await supabase.from('conversations')
-        .select('ai_paused, ai_status').eq('id', conversationId).eq('shop_id', shopId).maybeSingle();
+      const conv = await queryOne<{ ai_paused: boolean; ai_status: string }>(
+        'SELECT ai_paused, ai_status FROM conversations WHERE id = $1 AND shop_id = $2',
+        [conversationId, shopId],
+      );
       if (conv && (conv.ai_paused || conv.ai_status !== 'auto')) {
         return NextResponse.json({ paused: true, replyText: '', replyTextMm: '',
           message: 'AI is paused for this conversation (human takeover).' });

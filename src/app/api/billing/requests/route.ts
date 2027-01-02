@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { AuthError, requireShopMember } from "@/lib/auth/require";
+import { isDbConfigured, query, queryOne } from "@/lib/db/postgres";
 
 /**
  * Billing payment requests — slip DATA only.
@@ -9,10 +10,13 @@ import { createAdminClient, createClient } from "@/lib/supabase/server";
  * is uploaded or stored: the transaction ID is matched against the receiving
  * account's own record during admin review.
  *
- * POST  member-only; duplicate transaction IDs are rejected across both
- *       billing_requests and payment_slips so one payment cannot be claimed
- *       twice (by the same shop or a different one).
- * GET   ?shopId=… — the shop's own requests, newest first.
+ * POST  member-only (requireShopMember); duplicate transaction IDs are
+ *       rejected across both billing_requests and payment_slips so one
+ *       payment cannot be claimed twice (by the same shop or a different
+ *       one). The cross-shop duplicate check is deliberate and returns only
+ *       a yes/no, never the other shop's data.
+ * GET   ?shopId=… — the shop's own requests, newest first, shop_id-filtered.
+ * Demo mode (no DATABASE_URL): 503, nothing stored.
  */
 
 export const dynamic = "force-dynamic";
@@ -29,70 +33,53 @@ type BillingKind = (typeof KINDS)[number];
 const METHODS = ["kpay", "wavepay", "ayapay", "bank", "other"] as const;
 type PaymentMethod = (typeof METHODS)[number];
 
-interface MemberCheck {
-  userId: string;
-  email: string | null;
-  role: string;
+interface BillingRequestRow {
+  id: string; shop_id: string; kind: string; amount_mmk: number;
+  method: string; txn_id: string | null; sender_name: string | null;
+  sender_phone: string | null; status: string;
+  reviewed_by: string | null; reviewed_at: string | Date | null;
+  reject_reason: string | null; created_at: string | Date;
+  [key: string]: unknown;
 }
 
-async function requireShopMember(
+const REQUEST_COLUMNS =
+  "id, shop_id, kind, amount_mmk, method, txn_id, sender_name, sender_phone, status, reviewed_by, reviewed_at, reject_reason, created_at";
+
+async function requireMember(
   shopId: string,
-): Promise<MemberCheck | NextResponse> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Sign in required." }, { status: 401 });
-  }
-
-  const admin = createAdminClient();
-  const { data: member } = await admin
-    .from("shop_members")
-    .select("role, email")
-    .eq("shop_id", shopId)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (!member) {
+): Promise<{ userId: string; email: string; role: string } | NextResponse> {
+  if (!isDbConfigured()) {
     return NextResponse.json(
-      { error: "You are not a member of this shop." },
-      { status: 403 },
+      { error: "Demo mode: billing requests need a configured database.", demo: true },
+      { status: 503 },
     );
   }
-  return { userId: user.id, email: user.email ?? member.email ?? null, role: member.role };
-}
-
-/** Escape LIKE wildcards so a txn ID is matched exactly, case-insensitively. */
-function exactIlike(value: string): string {
-  return value.replace(/[%_\\]/g, (ch) => `\\${ch}`);
+  try {
+    const { user, role } = await requireShopMember(shopId);
+    return { userId: user.id, email: user.email, role };
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    throw err;
+  }
 }
 
 async function txnAlreadyClaimed(txnId: string): Promise<boolean> {
-  const admin = createAdminClient();
-  const pattern = exactIlike(txnId);
-
   // A rejected request frees its txn ID for a corrected resubmission;
-  // pending/approved ones do not.
-  const { data: existingRequest } = await admin
-    .from("billing_requests")
-    .select("id")
-    .ilike("txn_id", pattern)
-    .in("status", ["pending", "approved"])
-    .limit(1)
-    .maybeSingle();
-  if (existingRequest) return true;
-
-  // Slips recorded through the order-payment flow share the same txn space.
-  const { data: existingSlip, error: slipError } = await admin
-    .from("payment_slips")
-    .select("id")
-    .ilike("transaction_id", pattern)
-    .limit(1)
-    .maybeSingle();
-  if (!slipError && existingSlip) return true;
-
-  return false;
+  // pending/approved ones do not. Slips recorded through the order-payment
+  // flow share the same txn space. Exact match, case-insensitive.
+  const row = await queryOne<{ claimed: boolean }>(
+    `SELECT (
+       EXISTS (SELECT 1 FROM billing_requests
+                WHERE lower(txn_id) = lower($1)
+                  AND status IN ('pending', 'approved'))
+       OR EXISTS (SELECT 1 FROM payment_slips
+                   WHERE lower(transaction_id) = lower($1))
+     ) AS claimed`,
+    [txnId],
+  );
+  return Boolean(row?.claimed);
 }
 
 export async function POST(request: NextRequest) {
@@ -145,7 +132,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const member = await requireShopMember(shopId);
+  const member = await requireMember(shopId);
   if (member instanceof NextResponse) return member;
 
   if (await txnAlreadyClaimed(txnId)) {
@@ -159,31 +146,30 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const admin = createAdminClient();
-  const { data, error } = await admin
-    .from("billing_requests")
-    .insert({
-      shop_id: shopId,
-      kind,
-      amount_mmk: amount,
-      method,
-      txn_id: txnId,
-      sender_name: senderName,
-      sender_phone: senderPhone,
-      status: "pending",
-    })
-    .select("*")
-    .single();
-
-  if (error) {
-    // Unique index on txn_id (if present) is the backstop for the race
+  let data: BillingRequestRow | null;
+  try {
+    data = await queryOne<BillingRequestRow>(
+      `INSERT INTO billing_requests
+         (shop_id, kind, amount_mmk, method, txn_id, sender_name, sender_phone, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
+       RETURNING ${REQUEST_COLUMNS}`,
+      [shopId, kind, amount, method, txnId, senderName, senderPhone],
+    );
+  } catch (error) {
+    // Unique index on (method, txn_id) is the backstop for the race
     // between the duplicate check above and this insert.
-    if (error.code === "23505") {
+    if ((error as { code?: string })?.code === "23505") {
       return NextResponse.json(
         { error: "This transaction ID has already been submitted." },
         { status: 409 },
       );
     }
+    return NextResponse.json(
+      { error: "Could not submit the payment. Please try again." },
+      { status: 500 },
+    );
+  }
+  if (!data) {
     return NextResponse.json(
       { error: "Could not submit the payment. Please try again." },
       { status: 500 },
@@ -199,22 +185,23 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "shopId is required." }, { status: 400 });
   }
 
-  const member = await requireShopMember(shopId);
+  const member = await requireMember(shopId);
   if (member instanceof NextResponse) return member;
 
-  const admin = createAdminClient();
-  const { data, error } = await admin
-    .from("billing_requests")
-    .select("*")
-    .eq("shop_id", shopId)
-    .order("created_at", { ascending: false })
-    .limit(50);
-
-  if (error) {
+  let data: BillingRequestRow[];
+  try {
+    data = await query<BillingRequestRow>(
+      `SELECT ${REQUEST_COLUMNS} FROM billing_requests
+        WHERE shop_id = $1
+        ORDER BY created_at DESC
+        LIMIT 50`,
+      [shopId],
+    );
+  } catch {
     return NextResponse.json(
       { error: "Could not load billing requests." },
       { status: 500 },
     );
   }
-  return NextResponse.json({ requests: data ?? [] });
+  return NextResponse.json({ requests: data });
 }

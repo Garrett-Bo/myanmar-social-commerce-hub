@@ -1,9 +1,12 @@
-import { createClient } from '@/lib/supabase/client';
+import 'server-only';
+
+import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
+import { requireShopMember } from '@/lib/auth/require';
 import { MYANMAR_DELIVERY_MATRIX } from '@/lib/myanmar-townships';
 import type { DeliveryFee } from '@/types';
 
-export const isSupabaseConfigured = Boolean(
-  process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+/** True when DATABASE_URL is set (real mode, not demo). */
+export const isRealDataConfigured = isDbConfigured();
 
 /** Demo rows come from the built-in township matrix and are labelled demo in
  *  the UI; edits in demo mode are local-only (caller state). */
@@ -15,44 +18,63 @@ export function demoDeliveryFees(shopId: string): DeliveryFee[] {
   }));
 }
 
-export async function listDeliveryFees(shopId: string): Promise<{ fees: DeliveryFee[]; demo: boolean }> {
-  if (!isSupabaseConfigured || !shopId) return { fees: demoDeliveryFees(shopId), demo: true };
-  const supabase = createClient();
-  const { data, error } = await supabase.from('delivery_fees').select('*')
-    .eq('shop_id', shopId).order('township');
-  if (error) throw new Error(`Failed to load delivery fees: ${error.message} (migration 007 run?)`);
+type DeliveryFeeRow = {
+  id: string; shop_id: string; township: string; region: string | null;
+  fee_mmk: number | string; cod_available: boolean;
+  est_days: string | null; is_active: boolean;
+};
+
+function rowToFee(r: DeliveryFeeRow): DeliveryFee {
   return {
-    demo: false,
-    fees: (data ?? []).map((r: any) => ({
-      id: r.id, shopId: r.shop_id, township: r.township, region: r.region ?? undefined,
-      feeMmk: Number(r.fee_mmk), codAvailable: r.cod_available,
-      estDays: r.est_days ?? undefined, isActive: r.is_active,
-    })),
+    id: r.id, shopId: r.shop_id, township: r.township,
+    region: r.region ?? undefined, feeMmk: Number(r.fee_mmk),
+    codAvailable: r.cod_available, estDays: r.est_days ?? undefined,
+    isActive: r.is_active,
   };
 }
 
+const COLUMNS = 'id, shop_id, township, region, fee_mmk, cod_available, est_days, is_active';
+
+export async function listDeliveryFees(shopId: string): Promise<{ fees: DeliveryFee[]; demo: boolean }> {
+  if (!isDbConfigured() || !shopId) return { fees: demoDeliveryFees(shopId), demo: true };
+  await requireShopMember(shopId);
+  const rows = await query<DeliveryFeeRow>(
+    `SELECT ${COLUMNS} FROM delivery_fees WHERE shop_id = $1 ORDER BY township ASC`,
+    [shopId],
+  );
+  return { demo: false, fees: rows.map(rowToFee) };
+}
+
 export async function upsertDeliveryFee(fee: DeliveryFee): Promise<DeliveryFee> {
-  if (!isSupabaseConfigured) return fee; // demo: local only
-  const supabase = createClient();
-  const { data, error } = await supabase.from('delivery_fees').upsert({
-    shop_id: fee.shopId, township: fee.township, region: fee.region ?? null,
-    fee_mmk: fee.feeMmk, cod_available: fee.codAvailable,
-    est_days: fee.estDays ?? null, is_active: fee.isActive,
-    updated_at: new Date().toISOString(),
-  }, { onConflict: 'shop_id,township' }).select('*').single();
-  if (error) throw new Error(`Failed to save delivery fee: ${error.message}`);
-  return { ...fee, id: data.id };
+  if (!isDbConfigured()) return fee; // demo: local only
+  await requireShopMember(fee.shopId);
+  const row = await queryOne<DeliveryFeeRow>(
+    `INSERT INTO delivery_fees
+       (shop_id, township, region, fee_mmk, cod_available, est_days, is_active)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (shop_id, township) DO UPDATE SET
+       region = EXCLUDED.region, fee_mmk = EXCLUDED.fee_mmk,
+       cod_available = EXCLUDED.cod_available, est_days = EXCLUDED.est_days,
+       is_active = EXCLUDED.is_active
+     RETURNING ${COLUMNS}`,
+    [fee.shopId, fee.township, fee.region ?? null, fee.feeMmk,
+     fee.codAvailable, fee.estDays ?? null, fee.isActive],
+  );
+  if (!row) throw new Error('Failed to save delivery fee: no row returned');
+  return rowToFee(row);
 }
 
 /** Seed the shop's matrix from the built-in defaults (real mode only). */
 export async function seedDeliveryFees(shopId: string): Promise<void> {
-  if (!isSupabaseConfigured) return;
-  const supabase = createClient();
-  const rows = demoDeliveryFees(shopId).map((f) => ({
-    shop_id: shopId, township: f.township, region: f.region ?? null,
-    fee_mmk: f.feeMmk, cod_available: f.codAvailable, est_days: f.estDays ?? null,
-  }));
-  const { error } = await supabase.from('delivery_fees')
-    .upsert(rows, { onConflict: 'shop_id,township', ignoreDuplicates: true });
-  if (error) throw new Error(`Failed to seed delivery fees: ${error.message}`);
+  if (!isDbConfigured()) return;
+  await requireShopMember(shopId);
+  for (const f of demoDeliveryFees(shopId)) {
+    await query(
+      `INSERT INTO delivery_fees
+         (shop_id, township, region, fee_mmk, cod_available, est_days)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (shop_id, township) DO NOTHING`,
+      [shopId, f.township, f.region ?? null, f.feeMmk, f.codAvailable, f.estDays ?? null],
+    );
+  }
 }

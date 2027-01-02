@@ -1,13 +1,16 @@
 import 'server-only';
 
-import { createAdminClient } from '@/lib/supabase/server';
+import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 
 /**
  * Outbound channel sending (server-only).
  *
- * The channel access token is fetched with the service-role client and used
- * only inside this module. It is never returned, logged, or put in an error
- * message. Callers get a plain { ok } result they can show to staff.
+ * The channel access token is fetched server-side (shop_id-filtered) and
+ * used only inside this module. It is never returned, logged, or put in an
+ * error message. Callers get a plain { ok } result they can show to staff.
+ * Callers must authorise first (requireShopMember in the API route / data
+ * layer); this module is also reached from signature-verified webhooks via
+ * the shop resolved from the channel connection, never a payload shop_id.
  *
  * Platform reality:
  * - facebook (Messenger): Graph API send works with a Page access token,
@@ -67,13 +70,22 @@ interface ChannelRow {
 }
 
 async function markChannel(
-  admin: Awaited<ReturnType<typeof createAdminClient>>,
+  shopId: string,
   channelId: string,
   patch: { last_message_at?: string; last_error?: string | null; status?: string },
 ): Promise<void> {
-  if (!admin) return;
   // Best-effort bookkeeping: a failed status update must not fail the send.
-  await admin.from('channel_connections').update(patch).eq('id', channelId);
+  try {
+    await query(
+      `UPDATE channel_connections
+          SET last_message_at = COALESCE($3::timestamptz, last_message_at),
+              last_error = $4,
+              status = COALESCE($5, status)
+        WHERE id = $1 AND shop_id = $2`,
+      [channelId, shopId, patch.last_message_at ?? null,
+       patch.last_error ?? null, patch.status ?? null],
+    );
+  } catch { /* ignore */ }
 }
 
 async function sendMessenger(
@@ -156,39 +168,34 @@ export async function sendOutbound(
     return { ok: false, platform, reason: 'unsupported_platform', detail: limit };
   }
 
-  let admin: Awaited<ReturnType<typeof createAdminClient>> | null = null;
-  try {
-    admin = await createAdminClient();
-  } catch {
-    admin = null;
-  }
-  if (!admin) {
+  if (!isDbConfigured()) {
     return {
       ok: false,
       platform,
       reason: 'demo_mode',
-      detail: 'Demo mode: no service-role client configured, message not sent.',
+      detail: 'Demo mode: no database configured, message not sent.',
     };
   }
 
-  const { data, error } = await admin
-    .from('channel_connections')
-    .select('id, access_token, page_id')
-    .eq('shop_id', shopId)
-    .eq('platform', platform)
-    .eq('is_active', true)
-    .limit(1);
-
-  if (error) {
+  let channel: ChannelRow | null;
+  try {
+    channel = await queryOne<ChannelRow>(
+      `SELECT id, access_token, page_id
+         FROM channel_connections
+        WHERE shop_id = $1 AND platform = $2 AND is_active = true
+        ORDER BY updated_at DESC
+        LIMIT 1`,
+      [shopId, platform],
+    );
+  } catch (err) {
     return {
       ok: false,
       platform,
       reason: 'provider_error',
-      detail: `Could not load the ${platform} connection: ${error.message}`,
+      detail: `Could not load the ${platform} connection: ${err instanceof Error ? err.message : 'unknown error'}`,
     };
   }
 
-  const channel = (data?.[0] ?? null) as ChannelRow | null;
   if (!channel) {
     return {
       ok: false,
@@ -212,7 +219,7 @@ export async function sendOutbound(
         ? await sendMessenger(channel.access_token, customerId, text)
         : await sendTelegram(channel.access_token, customerId, text);
 
-    await markChannel(admin, channel.id, {
+    await markChannel(shopId, channel.id, {
       last_message_at: new Date().toISOString(),
       last_error: null,
       status: 'active',
@@ -224,7 +231,7 @@ export async function sendOutbound(
       err instanceof Error ? err.message : 'Unknown error while sending.';
     const isNetwork = err instanceof TypeError; // fetch() network failure
 
-    await markChannel(admin, channel.id, {
+    await markChannel(shopId, channel.id, {
       last_error: detail.slice(0, 500),
       status: 'error',
     });

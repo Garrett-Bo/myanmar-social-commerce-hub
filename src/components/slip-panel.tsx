@@ -1,15 +1,21 @@
 'use client';
 import React, { useRef, useState } from 'react';
 import { Upload, ScanLine, CheckCircle2, AlertTriangle, HelpCircle, Check } from 'lucide-react';
-import { matchSlipAmount, savePaymentSlip, setSlipStatus } from '@/lib/data/slips';
-import type { Order } from '@/types';
+import { apiPatch, apiPost } from '@/lib/client-api';
+import type { Order, PaymentSlip } from '@/types';
+
+/** Exact-amount match, no tolerance (mirrors src/lib/data/slips.ts). */
+function matchSlipAmount(amountMmk: number | null, orderTotalMmk: number | null): PaymentSlip['matchStatus'] {
+  if (!amountMmk || !orderTotalMmk) return 'manual_review';
+  return Math.round(amountMmk) === Math.round(orderTotalMmk) ? 'matched' : 'mismatch';
+}
 
 /**
  * KPay/WavePay slip check: upload -> optional AI vision extraction (env-gated,
  * manual fallback always) -> amount matched against the order total ->
  * seller confirms, which runs the existing confirm_order flow via onConfirm.
  * Only slip metadata is saved; the image is previewed in-browser and not
- * stored until the private storage bucket exists (migration 007 TODO).
+ * stored at all — extracted data only, by design.
  */
 export function SlipPanel({ shopId, order, conversationId, onConfirm }: {
   shopId: string;
@@ -76,16 +82,19 @@ export function SlipPanel({ shopId, order, conversationId, onConfirm }: {
   async function save(confirm: boolean) {
     setError(''); setBusy(true);
     try {
-      const slip = await savePaymentSlip({
-        shopId, orderId: order?.id, conversationId, method,
-        amountMmk: amountNum ?? undefined,
-        senderName: senderName || undefined, senderPhone: senderPhone || undefined,
-        transactionId: txnId || undefined, imageName: imageName || undefined,
-        source, matchStatus: match, status: confirm ? 'confirmed' : 'pending',
-      }, extractedRaw);
+      const { slip } = await apiPost<{ slip: PaymentSlip }>('/api/slips', {
+        slip: {
+          shopId, orderId: order?.id, conversationId, method,
+          amountMmk: amountNum ?? undefined,
+          senderName: senderName || undefined, senderPhone: senderPhone || undefined,
+          transactionId: txnId || undefined, imageName: imageName || undefined,
+          source, matchStatus: match, status: confirm ? 'confirmed' : 'pending',
+        },
+        extracted: extractedRaw,
+      });
       if (confirm && order && onConfirm) {
-        await onConfirm(order); // existing confirm_order RPC flow
-        await setSlipStatus(slip.id, 'confirmed');
+        await onConfirm(order); // existing atomic confirm_order flow
+        await apiPatch('/api/slips', { slipId: slip.id, status: 'confirmed', shopId });
       }
       setSaved(true);
       setNote(confirm ? 'Slip confirmed and order confirmed.' : 'Slip details saved for review.');
@@ -113,7 +122,7 @@ export function SlipPanel({ shopId, order, conversationId, onConfirm }: {
         // eslint-disable-next-line @next/next/no-img-element
         <img src={preview} alt="Payment slip preview" className="max-h-72 w-auto rounded-lg border border-slate-200 object-contain bg-white" />
       )}
-      <p className="text-xs text-slate-500">Slip image is previewed only and not stored yet (storage bucket TODO). Extracted/manual details below are saved.</p>
+      <p className="text-xs text-slate-500">Slip image is previewed only and never stored. Extracted/manual details below are saved.</p>
       {note && <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">{note}</p>}
       {error && <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
 

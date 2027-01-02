@@ -16,7 +16,7 @@ import {
 import { useAuth } from "@/context/auth-context";
 import { PRICING, aiAllowance, calculateMonthly, fmtMmk } from "@/lib/pricing";
 import { aiPauseState, paidConnections, paidSeats } from "@/lib/limits";
-import { createClient } from "@/lib/supabase/client";
+import { apiJson } from "@/lib/client-api";
 
 /**
  * Billing: current plan, usage against paid limits, and slip-data payment
@@ -137,41 +137,19 @@ export default function BillingPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const supabase = createClient();
-      const [sub, connections, members, topups, requestsRes] = await Promise.all([
-        supabase
-          .from("shop_subscriptions")
-          .select(
-            "cycle, status, current_period_end, paid_connections, paid_seats, ai_paused, grace_ends_at",
-          )
-          .eq("shop_id", shopId)
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-        supabase
-          .from("channel_connections")
-          .select("id", { count: "exact", head: true })
-          .eq("shop_id", shopId)
-          .neq("status", "disconnected"),
-        supabase
-          .from("shop_members")
-          .select("id", { count: "exact", head: true })
-          .eq("shop_id", shopId),
-        supabase.from("ai_topups").select("replies").eq("shop_id", shopId),
+      const [summary, requestsRes] = await Promise.all([
+        apiJson<{
+          subscription: Subscription | null;
+          connectionsUsed: number;
+          seatsUsed: number;
+          topupReplies: number;
+        }>(`/api/billing?shopId=${encodeURIComponent(shopId)}`),
         fetch(`/api/billing/requests?shopId=${encodeURIComponent(shopId)}`),
       ]);
-
-      if (sub.error) throw sub.error;
-      setSubscription((sub.data as Subscription | null) ?? null);
-      setConnectionsUsed(connections.count ?? 0);
-      setSeatsUsed(members.count ?? 0);
-      setTopupRemaining(
-        (topups.data ?? []).reduce(
-          (sum: number, row: { replies?: number | null }) =>
-            sum + Math.max(0, row.replies ?? 0),
-          0,
-        ),
-      );
+      setSubscription(summary.subscription ?? null);
+      setConnectionsUsed(summary.connectionsUsed ?? 0);
+      setSeatsUsed(summary.seatsUsed ?? 0);
+      setTopupRemaining(Math.max(0, summary.topupReplies ?? 0));
       if (requestsRes.ok) {
         const json = (await requestsRes.json()) as { requests?: BillingRequest[] };
         setRequests(json.requests ?? []);

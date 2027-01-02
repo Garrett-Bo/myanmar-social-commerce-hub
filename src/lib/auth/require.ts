@@ -1,0 +1,72 @@
+import { queryOne } from '@/lib/db/postgres';
+import { getCurrentUser, type AuthUser } from './session';
+
+/**
+ * Server-side authorization guards (replaces Supabase RLS + require-shop-member).
+ * Tenancy rule, same as before: a user may only touch a shop they are a
+ * member of (shop_members row). Every data route must call one of these —
+ * there is no database-level RLS safety net anymore.
+ */
+export class AuthError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export type ShopRole = 'owner' | 'staff';
+
+export function adminEmails(): string[] {
+  return (process.env.ADMIN_EMAILS ?? '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isAdminEmail(email: string | null | undefined): boolean {
+  return Boolean(email) && adminEmails().includes(email!.toLowerCase());
+}
+
+/** Signed-in user or throws AuthError(401). */
+export async function requireUser(): Promise<AuthUser> {
+  const user = await getCurrentUser();
+  if (!user) throw new AuthError(401, 'Sign in required.');
+  return user;
+}
+
+/**
+ * Signed-in user + role for shopId, or throws AuthError(401/403).
+ * Admins do NOT implicitly pass: admin routes use requireAdmin() instead,
+ * so shop data access stays membership-scoped.
+ */
+export async function requireShopMember(
+  shopId: string,
+): Promise<{ user: AuthUser; role: ShopRole }> {
+  const user = await requireUser();
+  if (!shopId) throw new AuthError(400, 'shopId is required.');
+  const row = await queryOne<{ role: ShopRole }>(
+    'SELECT role FROM shop_members WHERE user_id = $1 AND shop_id = $2',
+    [user.id, shopId],
+  );
+  if (!row) throw new AuthError(403, 'You are not a member of this shop.');
+  return { user, role: row.role };
+}
+
+/** Non-throwing variant for routes that fall back to demo/public behaviour. */
+export async function tryRequireShopMember(
+  shopId: string,
+): Promise<{ user: AuthUser; role: ShopRole } | null> {
+  try {
+    return await requireShopMember(shopId);
+  } catch {
+    return null;
+  }
+}
+
+/** Signed-in admin (ADMIN_EMAILS) or throws AuthError(401/403). */
+export async function requireAdmin(): Promise<AuthUser> {
+  const user = await requireUser();
+  if (!isAdminEmail(user.email)) throw new AuthError(403, 'Admin access required.');
+  return user;
+}

@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/context/auth-context';
 import { db } from '@/lib/db';
 import { getEphemeralConversations, getEphemeralMessages } from '@/lib/store';
-import { isSupabaseConfigured, listConversations, listMessages, setAiPaused, sendManualReply } from '@/lib/data/conversations';
+import { apiJson, apiPost } from '@/lib/client-api';
 import { SlipPanel } from '@/components/slip-panel';
 import { Conversation, Message, Product } from '@/types';
 import { processCustomerMessage } from '@/lib/gemini-agent';
@@ -89,7 +89,7 @@ function BurmeseVoucherPreview({ content }: { content: string }) {
 
 export default function UnifiedInboxPage() {
 
-  const { currentShop } = useAuth();
+  const { currentShop, isDemo } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedConvId, setSelectedConvId] = useState<string>('');
   const [messages, setMessages] = useState<Record<string, Message[]>>({});
@@ -104,14 +104,23 @@ export default function UnifiedInboxPage() {
   // Load tenant-scoped data when currentShop changes
   useEffect(() => {
     async function loadTenantData() {
-      const prods = await db.getProducts(currentShop.id);
-      setProducts(prods);
+      if (isDemo) {
+        setProducts(await db.getProducts(currentShop.id));
+      } else if (currentShop.id) {
+        const { products: prods } = await apiJson<{ products: Product[] }>(
+          `/api/products?shopId=${encodeURIComponent(currentShop.id)}`).catch(() => ({ products: [] as Product[] }));
+        setProducts(prods);
+      }
 
-      // Phase 4: real mode reads conversations from Supabase; demo uses simulator.
+      // Real mode reads conversations via /api/conversations; demo uses simulator.
       let convs: Conversation[] = [];
-      if (isSupabaseConfigured && currentShop.id) {
+      if (!isDemo && currentShop.id) {
         setInboxLoading(true); setInboxError('');
-        try { convs = await listConversations(currentShop.id); }
+        try {
+          const data = await apiJson<{ conversations: Conversation[] }>(
+            `/api/conversations?shopId=${encodeURIComponent(currentShop.id)}`);
+          convs = data.conversations;
+        }
         catch (e: any) { setInboxError(e?.message || 'Failed to load inbox'); }
         finally { setInboxLoading(false); }
       } else {
@@ -121,7 +130,9 @@ export default function UnifiedInboxPage() {
 
       if (convs.length > 0) {
         setSelectedConvId(convs[0].id);
-        const msgs = isSupabaseConfigured ? await listMessages(convs[0].id).catch(() => []) : getEphemeralMessages(convs[0].id);
+        const msgs = !isDemo
+          ? (await apiJson<{ messages: Message[] }>(`/api/conversations?conversationId=${encodeURIComponent(convs[0].id)}`).catch(() => ({ messages: [] as Message[] }))).messages
+          : getEphemeralMessages(convs[0].id);
         setMessages({ [convs[0].id]: msgs });
       } else {
         setSelectedConvId('');
@@ -129,13 +140,15 @@ export default function UnifiedInboxPage() {
       }
     }
     loadTenantData();
-  }, [currentShop.id]);
+  }, [currentShop.id, isDemo]);
 
   // Load messages when conversation selection changes
   useEffect(() => {
     if (!selectedConvId) return;
-    if (isSupabaseConfigured) {
-      listMessages(selectedConvId).then((msgs) => setMessages((prev) => ({ ...prev, [selectedConvId]: msgs }))).catch((e) => setInboxError(e?.message || 'Failed to load messages'));
+    if (!isDemo) {
+      apiJson<{ messages: Message[] }>(`/api/conversations?conversationId=${encodeURIComponent(selectedConvId)}`)
+        .then(({ messages: msgs }) => setMessages((prev) => ({ ...prev, [selectedConvId]: msgs })))
+        .catch((e) => setInboxError(e?.message || 'Failed to load messages'));
       return;
     }
     setMessages((prev) => {
@@ -143,7 +156,7 @@ export default function UnifiedInboxPage() {
       const msgs = getEphemeralMessages(selectedConvId);
       return { ...prev, [selectedConvId]: msgs };
     });
-  }, [selectedConvId]);
+  }, [selectedConvId, isDemo]);
 
   // Simulator State
   const [simChannel, setSimChannel] = useState<'facebook' | 'tiktok'>('facebook');
@@ -168,7 +181,7 @@ export default function UnifiedInboxPage() {
     const paused = conv.aiStatus === 'auto';
     setConversations((prev) => prev.map((c) => c.id === convId
       ? { ...c, aiStatus: paused ? 'human_takeover' : 'auto', aiPaused: paused } : c));
-    try { await setAiPaused(convId, paused); }
+    try { if (!isDemo) await apiPost('/api/conversations', { action: 'pause', conversationId: convId, paused }); }
     catch (e: any) {
       setInboxError(e?.message || 'Failed to update AI pause');
       setConversations((prev) => prev.map((c) => c.id === convId ? conv : c));
@@ -199,8 +212,10 @@ export default function UnifiedInboxPage() {
       prev.map((c) => (c.id === activeConversation.id
         ? { ...c, lastMessage: inputText, lastMessageAt: 'Just now', aiStatus: 'human_takeover', aiPaused: true } : c))
     );
-    sendManualReply(activeConversation, inputText)
-      .catch((e: any) => setInboxError(e?.message || 'Reply saved locally only'));
+    if (!isDemo) {
+      apiPost('/api/conversations', { action: 'reply', conversation: activeConversation, text: inputText })
+        .catch((e: any) => setInboxError(e?.message || 'Reply saved locally only'));
+    }
 
     setInputText('');
   };
@@ -288,7 +303,7 @@ export default function UnifiedInboxPage() {
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-sm font-bold text-slate-800 flex items-center">
               <MessageSquare className="w-4 h-4 mr-1.5 text-amber-600" />
-              Inbox ({conversations.length}){inboxLoading ? ' …' : ''}{inboxError ? ` — ${inboxError}` : ''}{!isSupabaseConfigured ? ' (demo)' : ''}
+              Inbox ({conversations.length}){inboxLoading ? ' …' : ''}{inboxError ? ` — ${inboxError}` : ''}{isDemo ? ' (demo)' : ''}
             </h2>
             <span className="text-xs px-2 py-0.5 bg-slate-100 text-slate-700 font-medium rounded-full">
               Myanmar Live

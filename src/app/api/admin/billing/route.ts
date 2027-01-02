@@ -1,27 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
-import { audit, requireAdmin } from "@/lib/admin";
+import { audit } from "@/lib/admin";
+import { AuthError, requireAdmin } from "@/lib/auth/require";
+import type { PoolClient } from "pg";
+import { isDbConfigured, query, withTransaction } from "@/lib/db/postgres";
 import { PRICING } from "@/lib/pricing";
 import { paidConnections, paidSeats } from "@/lib/limits";
-import { createAdminClient } from "@/lib/supabase/server";
 
 /**
  * Admin review of billing payment requests (slip data submitted by shops).
+ * Admin-only: requireAdmin() (session + ADMIN_EMAILS); demo mode (no
+ * DATABASE_URL) returns 503 and stores nothing.
  *
  * GET   pending requests, oldest first, with shop name.
  * POST  { requestId, action: "approve" | "reject", reason? }
  *
- * Approve:
- *   1. claims the request (pending -> approved) so two admins cannot
- *      double-credit the same payment,
- *   2. records a payments row,
- *   3. applies the entitlement by kind:
+ * Approve runs in ONE transaction: claim the request (pending -> approved,
+ * so two admins cannot double-credit), record a payments row, and apply
+ * the entitlement by kind:
  *        monthly / annual   extend current_period_end, status active,
  *                           clear ai_paused + grace
  *        extra_connection   paid_connections + 1
  *        extra_seat         paid_seats + 1
  *        ai_topup           ai_topups row (500 replies per 10,000 MMK)
- *   4. writes an audit log entry.
- *   Any failure after the claim rolls the request back to pending.
+ * Any failure rolls the whole approval back to pending.
  *
  * Reject: status -> rejected with a reason the shop can see on /billing,
  * plus an audit entry. The txn ID is then free for a corrected resubmission.
@@ -46,7 +47,8 @@ interface BillingRequestRow {
   sender_name: string | null;
   sender_phone: string | null;
   status: string;
-  created_at: string;
+  created_at: string | Date;
+  [key: string]: unknown;
 }
 
 function addMonths(date: Date, months: number): Date {
@@ -55,35 +57,59 @@ function addMonths(date: Date, months: number): Date {
   return next;
 }
 
-export async function GET() {
-  const adminUser = await requireAdmin();
-  if (!adminUser) {
-    return NextResponse.json({ error: "Admin access required." }, { status: 403 });
+/** Admin email, or a NextResponse error to return as-is. */
+async function requireAdminActor(): Promise<string | NextResponse> {
+  if (!isDbConfigured()) {
+    return NextResponse.json(
+      { error: "Demo mode: billing review needs a configured database.", demo: true },
+      { status: 503 },
+    );
   }
+  try {
+    const user = await requireAdmin();
+    return user.email;
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return NextResponse.json({ error: "Admin access required." }, { status: err.status });
+    }
+    throw err;
+  }
+}
 
-  const admin = createAdminClient();
-  const { data, error } = await admin
-    .from("billing_requests")
-    .select("*, shops(name)")
-    .eq("status", "pending")
-    .order("created_at", { ascending: true })
-    .limit(100);
+const REQUEST_COLUMNS =
+  "br.id, br.shop_id, br.kind, br.amount_mmk, br.method, br.txn_id, br.sender_name, br.sender_phone, br.slip_data, br.status, br.reviewed_by, br.reviewed_at, br.reject_reason, br.created_at";
 
-  if (error) {
+export async function GET() {
+  const actor = await requireAdminActor();
+  if (actor instanceof NextResponse) return actor;
+
+  try {
+    const rows = await query<BillingRequestRow & { shop_name: string }>(
+      `SELECT ${REQUEST_COLUMNS}, s.name AS shop_name
+         FROM billing_requests br
+         JOIN shops s ON s.id = br.shop_id
+        WHERE br.status = 'pending'
+        ORDER BY br.created_at ASC
+        LIMIT 100`,
+    );
+    // Preserve the previous response shape: shops: { name }.
+    const requests = rows.map(({ shop_name, ...row }) => ({
+      ...row,
+      shops: { name: shop_name },
+    }));
+    return NextResponse.json({ requests });
+  } catch {
     return NextResponse.json(
       { error: "Could not load pending billing requests." },
       { status: 500 },
     );
   }
-  return NextResponse.json({ requests: data ?? [] });
 }
 
 export async function POST(request: NextRequest) {
-  const adminUser = await requireAdmin();
-  if (!adminUser) {
-    return NextResponse.json({ error: "Admin access required." }, { status: 403 });
-  }
-  const actorEmail = adminUser;
+  const actor = await requireAdminActor();
+  if (actor instanceof NextResponse) return actor;
+  const actorEmail = actor;
 
   let body: Record<string, unknown>;
   try {
@@ -109,129 +135,131 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const admin = createAdminClient();
-  const { data: row, error: fetchError } = await admin
-    .from("billing_requests")
-    .select("*")
-    .eq("id", requestId)
-    .maybeSingle();
-
-  if (fetchError || !row) {
-    return NextResponse.json({ error: "Billing request not found." }, { status: 404 });
-  }
-  const billingRequest = row as BillingRequestRow;
-  if (billingRequest.status !== "pending") {
-    return NextResponse.json(
-      { error: `This request was already ${billingRequest.status}.` },
-      { status: 409 },
-    );
-  }
-
-  const reviewedAt = new Date().toISOString();
+  const reviewedAt = new Date();
 
   if (action === "reject") {
-    const { error } = await admin
-      .from("billing_requests")
-      .update({
-        status: "rejected",
-        reject_reason: reason,
-        reviewed_by: actorEmail,
-        reviewed_at: reviewedAt,
-      })
-      .eq("id", requestId)
-      .eq("status", "pending");
-    if (error) {
-      return NextResponse.json({ error: "Could not reject the request." }, { status: 500 });
+    const rejected = await withTransaction(async (client) => {
+      const { rows } = await client.query<BillingRequestRow>(
+        `UPDATE billing_requests
+            SET status = 'rejected', reject_reason = $2,
+                reviewed_by = $3, reviewed_at = $4
+          WHERE id = $1 AND status = 'pending'
+          RETURNING id, shop_id, kind, amount_mmk, method, txn_id, status`,
+        [requestId, reason, actorEmail, reviewedAt],
+      );
+      return rows[0] ?? null;
+    }).catch(() => null);
+    if (!rejected) {
+      return NextResponse.json(
+        { error: "Billing request not found or already reviewed." },
+        { status: 409 },
+      );
     }
-    await safeAudit(actorEmail, "billing.reject", billingRequest, { reason });
+    await safeAudit(actorEmail, "billing.reject", rejected, { reason });
     return NextResponse.json({ ok: true, status: "rejected" });
   }
 
-  // --- Approve -------------------------------------------------------------
-  // Claim first: the conditional update is the lock against double-credit.
-  const { data: claimed, error: claimError } = await admin
-    .from("billing_requests")
-    .update({
-      status: "approved",
-      reject_reason: reason || null,
-      reviewed_by: actorEmail,
-      reviewed_at: reviewedAt,
-    })
-    .eq("id", requestId)
-    .eq("status", "pending")
-    .select("id")
-    .maybeSingle();
-
-  if (claimError || !claimed) {
-    return NextResponse.json(
-      { error: "This request was already reviewed." },
-      { status: 409 },
-    );
-  }
-
+  // --- Approve: claim + payment + entitlement in one transaction. ---
   try {
-    const { error: paymentError } = await admin.from("payments").insert({
-      shop_id: billingRequest.shop_id,
-      amount_mmk: billingRequest.amount_mmk,
-      method: billingRequest.method,
-      status: "paid",
-      period: billingRequest.kind,
-      note: `txn ${billingRequest.txn_id} req ${billingRequest.id}`,
-    });
-    if (paymentError) throw paymentError;
+    const result = await withTransaction(async (client) => {
+      const { rows: claimedRows } = await client.query<BillingRequestRow>(
+        `UPDATE billing_requests
+            SET status = 'approved', reject_reason = $2,
+                reviewed_by = $3, reviewed_at = $4
+          WHERE id = $1 AND status = 'pending'
+          RETURNING id, shop_id, kind, amount_mmk, method, txn_id,
+                    sender_name, sender_phone, status, created_at`,
+        [requestId, reason || null, actorEmail, reviewedAt],
+      );
+      const billingRequest = claimedRows[0];
+      if (!billingRequest) return null;
 
-    const entitlement = await applyEntitlement(billingRequest);
-    await safeAudit(actorEmail, "billing.approve", billingRequest, entitlement);
-    return NextResponse.json({ ok: true, status: "approved", entitlement });
-  } catch (error) {
-    // Roll the claim back so the payment can be reviewed again; a payments
-    // row may already exist, so surface that in the audit trail.
-    await admin
-      .from("billing_requests")
-      .update({ status: "pending", reviewed_by: null, reviewed_at: null })
-      .eq("id", requestId);
-    await safeAudit(actorEmail, "billing.approve_failed", billingRequest, {
-      error: error instanceof Error ? error.message : String(error),
+      // payments.method only allows kpay/wavepay/cash; other billing
+      // methods (ayapay/bank/other) are recorded as cash with the real
+      // method kept in the note and on the billing request itself.
+      const paymentMethod = ["kpay", "wavepay"].includes(billingRequest.method)
+        ? billingRequest.method
+        : "cash";
+      await client.query(
+        `INSERT INTO payments (shop_id, amount_mmk, method, status, period, note)
+         VALUES ($1, $2, $3, 'paid', $4, $5)`,
+        [
+          billingRequest.shop_id, billingRequest.amount_mmk, paymentMethod,
+          billingRequest.kind,
+          `txn ${billingRequest.txn_id} req ${billingRequest.id} method ${billingRequest.method}`,
+        ],
+      );
+
+      const entitlement = await applyEntitlement(client, billingRequest);
+      return { billingRequest, entitlement };
     });
+
+    if (!result) {
+      return NextResponse.json(
+        { error: "Billing request not found or already reviewed." },
+        { status: 409 },
+      );
+    }
+    await safeAudit(actorEmail, "billing.approve", result.billingRequest, result.entitlement);
+    return NextResponse.json({ ok: true, status: "approved", entitlement: result.entitlement });
+  } catch (error) {
+    // Transaction rolled back: the request is still pending and no payment
+    // or entitlement was recorded.
+    console.error("Billing approval failed:", error);
     return NextResponse.json(
-      { error: "Approval failed part-way and was rolled back to pending. Check the audit log." },
+      { error: "Approval failed and was rolled back to pending. Please try again." },
       { status: 500 },
     );
   }
 }
 
+type TxClient = PoolClient;
+
 async function applyEntitlement(
+  client: TxClient,
   billingRequest: BillingRequestRow,
 ): Promise<Record<string, unknown>> {
-  const admin = createAdminClient();
   const { shop_id: shopId, kind, amount_mmk: amount } = billingRequest;
 
   if (kind === "ai_topup") {
     const packs = Math.max(1, Math.floor(amount / PRICING.topupPrice));
     const replies = packs * PRICING.topupReplies;
-    const { error } = await admin.from("ai_topups").insert({
-      shop_id: shopId,
-      replies,
-      amount_mmk: billingRequest.amount_mmk,
-      granted_by: "billing_request",
-    });
-    if (error) throw error;
+    await client.query(
+      `INSERT INTO ai_topups (shop_id, replies, amount_mmk, granted_by)
+       VALUES ($1, $2, $3, 'billing_request')`,
+      [shopId, replies, amount],
+    );
     return { kind, repliesGranted: replies };
   }
 
-  const { data: subscription } = await admin
-    .from("shop_subscriptions")
-    .select("*")
-    .eq("shop_id", shopId)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  const { rows: subRows } = await client.query<{
+    shop_id: string;
+    status: string;
+    cycle: string;
+    current_period_end: string | Date | null;
+    paid_connections: number | null;
+    paid_seats: number | null;
+    ai_paused: boolean | null;
+    grace_ends_at: string | Date | null;
+  }>(
+    `SELECT shop_id, status, cycle, current_period_end, paid_connections,
+            paid_seats, ai_paused, grace_ends_at
+       FROM shop_subscriptions
+      WHERE shop_id = $1
+      FOR UPDATE`,
+    [shopId],
+  );
+  const subscription = subRows[0] ?? null;
 
   const now = new Date();
-  const patch: Record<string, unknown> = {
-    status: "active",
-    updated_at: now.toISOString(),
-  };
+  const patch: {
+    cycle?: string;
+    current_period_end?: Date;
+    ai_paused?: boolean;
+    grace_ends_at?: Date | null;
+    paid_connections?: number;
+    paid_seats?: number;
+  } = {};
 
   if (kind === "monthly" || kind === "annual") {
     // Extend from the current period end when it is still in the future so
@@ -241,8 +269,7 @@ async function applyEntitlement(
       : null;
     const base = currentEnd && currentEnd > now ? currentEnd : now;
     patch.cycle = kind;
-    
-    patch.current_period_end = addMonths(base, kind === "annual" ? 12 : 1).toISOString();
+    patch.current_period_end = addMonths(base, kind === "annual" ? 12 : 1);
     patch.ai_paused = false;
     patch.grace_ends_at = null;
   } else if (kind === "extra_connection") {
@@ -251,29 +278,44 @@ async function applyEntitlement(
     patch.paid_seats = paidSeats(subscription) + 1;
   }
 
-  if (subscription) {
-    const { error } = await admin
-      .from("shop_subscriptions")
-      .update(patch)
-      .eq("shop_id", shopId);
-    if (error) throw error;
-    return { kind, subscriptionId: shopId, ...patch };
-  }
+  const cycle = patch.cycle ?? subscription?.cycle ?? "monthly";
+  const periodEnd = patch.current_period_end
+    ?? (subscription?.current_period_end ? new Date(subscription.current_period_end) : null)
+    ?? addMonths(now, kind === "annual" ? 12 : 1);
+  const connections = patch.paid_connections ?? paidConnections(subscription);
+  const seats = patch.paid_seats ?? paidSeats(subscription);
 
-  const { data: created, error } = await admin
-    .from("shop_subscriptions")
-    .insert({
-      shop_id: shopId,
-      cycle: kind === "annual" ? "annual" : "monthly",
-      paid_connections: paidConnections(null),
-      paid_seats: paidSeats(null),
-      current_period_end: addMonths(now, kind === "annual" ? 12 : 1).toISOString(),
-      ...patch,
-    })
-    .select("shop_id")
-    .single();
-  if (error) throw error;
-  return { kind, subscriptionId: created.shop_id, created: true, ...patch };
+  await client.query(
+    `INSERT INTO shop_subscriptions
+       (shop_id, status, cycle, current_period_end, paid_connections,
+        paid_seats, ai_paused, grace_ends_at)
+     VALUES ($1, 'active', $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (shop_id) DO UPDATE SET
+       status = 'active', cycle = EXCLUDED.cycle,
+       current_period_end = EXCLUDED.current_period_end,
+       paid_connections = EXCLUDED.paid_connections,
+       paid_seats = EXCLUDED.paid_seats,
+       ai_paused = EXCLUDED.ai_paused,
+       grace_ends_at = EXCLUDED.grace_ends_at`,
+    [
+      shopId, cycle, periodEnd, connections, seats,
+      patch.ai_paused ?? subscription?.ai_paused ?? false,
+      patch.grace_ends_at !== undefined
+        ? patch.grace_ends_at
+        : subscription?.grace_ends_at ?? null,
+    ],
+  );
+
+  return {
+    kind,
+    subscriptionId: shopId,
+    ...(subscription ? {} : { created: true }),
+    status: "active",
+    cycle,
+    current_period_end: periodEnd.toISOString(),
+    paid_connections: connections,
+    paid_seats: seats,
+  };
 }
 
 async function safeAudit(
@@ -284,12 +326,12 @@ async function safeAudit(
 ): Promise<void> {
   try {
     await audit(actorEmail, action, billingRequest.shop_id, {
-        billingRequestId: billingRequest.id,
-        kind: billingRequest.kind,
-        amount_mmk: billingRequest.amount_mmk,
-        method: billingRequest.method,
-        txnId: billingRequest.txn_id,
-        ...metadata,
+      billingRequestId: billingRequest.id,
+      kind: billingRequest.kind,
+      amount_mmk: billingRequest.amount_mmk,
+      method: billingRequest.method,
+      txnId: billingRequest.txn_id,
+      ...metadata,
     });
   } catch {
     // Audit failure must not undo a completed billing decision; the

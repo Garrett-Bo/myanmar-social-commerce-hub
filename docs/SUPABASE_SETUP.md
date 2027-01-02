@@ -1,5 +1,9 @@
 # Supabase Setup — ShweShop AI
 
+> **Superseded.** ShweShop now uses own email+password auth on any
+> Postgres. Follow [OWN_AUTH_SETUP.md](OWN_AUTH_SETUP.md) instead.
+> This file is kept only as history.
+
 For Bo. Code is ready; these are the clicks only you can do. Free tier is enough.
 **Never paste the service-role key into chat, GitHub, or any NEXT_PUBLIC_ variable.**
 

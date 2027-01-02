@@ -24,7 +24,7 @@ export default async function AdminOverview() {
   return (
     <div className="py-5">
       {demo && <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-        Demo data. Set Supabase env + ADMIN_EMAILS to see live shops.</p>}
+        Demo data. Set DATABASE_URL + ADMIN_EMAILS to see live shops.</p>}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Shops" value={String(shops.length)} sub={`${active.length} active · ${trial.length} trial · ${paused.length} paused`} />
         <Stat label="MRR (active)" value={fmtMmk(mrr)} sub="Monthly equivalent, excl. top-ups" />

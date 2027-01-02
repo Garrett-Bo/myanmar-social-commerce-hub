@@ -2,9 +2,11 @@
 
 ## Access
 1. Set `ADMIN_EMAILS=you@example.com` in `.env.local` / deployment env (comma-separated for more admins).
-2. Sign in with that email (magic link), then open `/admin`.
-3. Anyone else is redirected to `/login`. Admin writes use the service-role key server-side only.
-4. Before Supabase setup, `/admin` shows labelled demo data so the UI can be previewed. Demo actions do not persist.
+2. Sign in with that email and its password (`/login`), then open `/admin`.
+3. Anyone else is redirected to `/login`. Admin checks run server-side
+   (`requireAdmin`: session + `ADMIN_EMAILS`); there is no service-role key.
+4. Without `DATABASE_URL`, `/admin` shows labelled demo data so the UI can
+   be previewed. Demo actions do not persist. Setup: docs/OWN_AUTH_SETUP.md.
 
 ## Manual payment workflow (launch)
 1. Seller pays by KPay/WavePay and sends the slip.
@@ -15,4 +17,5 @@
 ## Pricing
 Base 30,000 MMK/month or 300,000/year (TikTok OR Viber + owner + 500 AI replies/month).
 Messenger/Telegram/extra connection +10,000/month, staff seat +5,000/month,
-AI top-up 10,000 per 500 replies. Run migration `006_billing_usage.sql` after 001–005.
+AI top-up 10,000 per 500 replies. Schema: `db/schema.sql` via
+`npm run db:migrate` (see docs/OWN_AUTH_SETUP.md).
