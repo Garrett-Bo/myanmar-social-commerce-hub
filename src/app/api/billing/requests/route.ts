@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AuthError, requireShopMember } from "@/lib/auth/require";
 import { isDbConfigured, query, queryOne } from "@/lib/db/postgres";
+import { validateBillingAmount } from "@/lib/pricing";
+import { paidConnections, paidSeats } from "@/lib/limits";
 
 /**
  * Billing payment requests — slip DATA only.
@@ -10,7 +12,11 @@ import { isDbConfigured, query, queryOne } from "@/lib/db/postgres";
  * is uploaded or stored: the transaction ID is matched against the receiving
  * account's own record during admin review.
  *
- * POST  member-only (requireShopMember); duplicate transaction IDs are
+ * POST  member-only (requireShopMember); the claimed amount must exactly
+ *       match pricing for the kind (plan total incl. paid extra
+ *       connections/seats, one extra connection/seat, or AI top-up packs
+ *       at 10,000 MMK per 500) or the claim is rejected with the expected
+ *       amount before any pending request is created. Duplicate txn IDs are
  *       rejected across both billing_requests and payment_slips so one
  *       payment cannot be claimed twice (by the same shop or a different
  *       one). The cross-shop duplicate check is deliberate and returns only
@@ -94,6 +100,8 @@ export async function POST(request: NextRequest) {
   const kind = String(body.kind ?? "").trim() as BillingKind;
   const method = String(body.method ?? "").trim().toLowerCase() as PaymentMethod;
   const amount = Number(body.amount);
+  const packsRaw = body.packs ?? body.quantity;
+  const packs = packsRaw === undefined ? undefined : Number(packsRaw);
   const txnId = String(body.txnId ?? body.txn_id ?? "").trim();
   const senderName = String(body.senderName ?? body.sender_name ?? "").trim();
   const senderPhone = String(body.senderPhone ?? body.sender_phone ?? "").trim();
@@ -119,6 +127,13 @@ export async function POST(request: NextRequest) {
       { status: 400 },
     );
   }
+  if (packs !== undefined &&
+      (!Number.isInteger(packs) || packs < 1 || packs > 100)) {
+    return NextResponse.json(
+      { error: "packs must be a whole number between 1 and 100." },
+      { status: 400 },
+    );
+  }
   if (txnId.length < 4) {
     return NextResponse.json(
       { error: "Enter the transaction ID from your payment slip." },
@@ -134,6 +149,37 @@ export async function POST(request: NextRequest) {
 
   const member = await requireMember(shopId);
   if (member instanceof NextResponse) return member;
+
+  // Amount must match pricing exactly (see validateBillingAmount). Plan
+  // kinds are priced on what the shop has paid for (extra connections /
+  // seats on the subscription), so fetch those before validating.
+  let subscription: { paid_connections: number | null; paid_seats: number | null } | null;
+  try {
+    subscription = await queryOne(
+      `SELECT paid_connections, paid_seats FROM shop_subscriptions WHERE shop_id = $1`,
+      [shopId],
+    );
+  } catch {
+    return NextResponse.json(
+      { error: "Could not verify the price for this payment. Please try again." },
+      { status: 500 },
+    );
+  }
+  const validation = validateBillingAmount(kind, amount, {
+    paidConnections: paidConnections(subscription),
+    paidSeats: paidSeats(subscription),
+    packs,
+  });
+  if (!validation.ok) {
+    return NextResponse.json(
+      {
+        error: validation.error,
+        expectedAmount: validation.expectation.expectedAmount,
+        kind,
+      },
+      { status: 422 },
+    );
+  }
 
   if (await txnAlreadyClaimed(txnId)) {
     return NextResponse.json(
@@ -187,6 +233,37 @@ export async function GET(request: NextRequest) {
 
   const member = await requireMember(shopId);
   if (member instanceof NextResponse) return member;
+
+  // Amount must match pricing exactly (see validateBillingAmount). Plan
+  // kinds are priced on what the shop has paid for (extra connections /
+  // seats on the subscription), so fetch those before validating.
+  let subscription: { paid_connections: number | null; paid_seats: number | null } | null;
+  try {
+    subscription = await queryOne(
+      `SELECT paid_connections, paid_seats FROM shop_subscriptions WHERE shop_id = $1`,
+      [shopId],
+    );
+  } catch {
+    return NextResponse.json(
+      { error: "Could not verify the price for this payment. Please try again." },
+      { status: 500 },
+    );
+  }
+  const validation = validateBillingAmount(kind, amount, {
+    paidConnections: paidConnections(subscription),
+    paidSeats: paidSeats(subscription),
+    packs,
+  });
+  if (!validation.ok) {
+    return NextResponse.json(
+      {
+        error: validation.error,
+        expectedAmount: validation.expectation.expectedAmount,
+        kind,
+      },
+      { status: 422 },
+    );
+  }
 
   let data: BillingRequestRow[];
   try {

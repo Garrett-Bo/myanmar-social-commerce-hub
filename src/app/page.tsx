@@ -1,5 +1,6 @@
 'use client';
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { useAuth } from '@/context/auth-context';
 import { db } from '@/lib/db';
 import { getEphemeralConversations, getEphemeralMessages } from '@/lib/store';
@@ -222,7 +223,8 @@ export default function UnifiedInboxPage() {
 
   // Simulate Inbound Customer Message (from Facebook Messenger or TikTok)
   const handleSimulateInbound = async () => {
-    if (!simMessage.trim()) return;
+    // Demo only: a simulated thread must never appear in a real shop inbox.
+    if (!isDemo || !simMessage.trim()) return;
 
     const convId = `conv-sim-${Date.now()}`;
     const newConv: Conversation = {
@@ -306,7 +308,7 @@ export default function UnifiedInboxPage() {
               Inbox ({conversations.length}){inboxLoading ? ' …' : ''}{inboxError ? ` — ${inboxError}` : ''}{isDemo ? ' (demo)' : ''}
             </h2>
             <span className="text-xs px-2 py-0.5 bg-slate-100 text-slate-700 font-medium rounded-full">
-              Myanmar Live
+              {isDemo ? 'Demo data' : 'Shop inbox'}
             </span>
           </div>
           <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-lg text-xs font-medium text-slate-600">
@@ -603,27 +605,30 @@ export default function UnifiedInboxPage() {
             </div>
             <h3 className="font-bold text-slate-900 text-base mb-1">No Active Conversations</h3>
             <p className="text-xs text-slate-500 max-w-sm mb-4">
-              This shop has no customer threads yet. Use the Live Inbound Simulator on the right to test Burmese AI replies, or connect a Facebook Page!
+              {isDemo
+                ? 'Demo mode: use the demo simulator on the right to test Burmese AI replies with sample customers.'
+                : 'This shop has no customer threads yet. Connect a channel in Settings, then real customer messages will appear here.'}
             </p>
           </div>
         )}
       </div>
 
-      {/* 3. RIGHT SIDEBAR: Inbound Channel Simulator & Live Stock Quick Lookup */}
+      {/* 3. RIGHT SIDEBAR: demo simulator (demo only) & catalog stock */}
       <div className="w-full lg:w-96 bg-white border-l border-slate-200 flex flex-col shrink-0 overflow-y-auto">
-        {/* Inbound Multi-Channel Message Simulator */}
+        {isDemo ? (
         <div className="p-4 border-b border-slate-200 bg-slate-900 text-white">
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-sm font-bold flex items-center space-x-1.5">
               <Play className="w-4 h-4 text-emerald-400" />
-              <span>Live Inbound Simulator</span>
+              <span>Demo simulator</span>
             </h3>
-            <span className="text-[10px] px-2 py-0.5 bg-white/10 rounded-full font-mono text-slate-300">
-              Test Agent
+            <span className="text-[10px] px-2 py-0.5 bg-amber-600 rounded-full font-semibold text-white">
+              Demo only
             </span>
           </div>
           <p className="text-xs text-slate-300 mb-3">
-            Simulate a customer sending a message via Facebook Messenger or TikTok in Burmese.
+            Demo mode only — these are sample customers, not real messages. Nothing here is
+            sent to Facebook or TikTok.
           </p>
 
           <div className="space-y-2.5 text-xs">
@@ -718,27 +723,49 @@ export default function UnifiedInboxPage() {
           </div>
         </div>
 
-        {/* Live Catalog Stock Quick View */}
+        ) : (
+          <div className="p-4 border-b border-slate-200 bg-white">
+            <h3 className="text-sm font-bold text-slate-900">Real customer messages</h3>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              This is your real shop inbox. There is no simulator here, so test
+              messages can never be mistaken for customers. Messages arrive from
+              the channels you connect; check connection status in Settings.
+            </p>
+            <Link
+              href="/settings"
+              className="mt-3 inline-flex min-h-11 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              Channel connections in Settings
+            </Link>
+          </div>
+        )}
+
+        {/* Catalog stock quick view */}
         <div className="p-4 flex-1">
           <div className="flex items-center justify-between mb-3">
             <h4 className="text-xs font-bold text-slate-800 flex items-center uppercase tracking-wider">
               <ShoppingBag className="w-3.5 h-3.5 mr-1 text-amber-600" />
-              Live Stock Status ({products.length})
+              {isDemo ? 'Demo stock' : 'Catalog stock'} ({products.length})
             </h4>
-            <span className="badge-jade text-[10px] px-2 py-0.5 rounded-full font-bold">
-              Google Sheets Live
+            <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-slate-100 text-slate-600">
+              {isDemo ? 'Demo data' : 'From your catalog'}
             </span>
           </div>
 
           <div className="space-y-2.5">
+            {products.length === 0 && (
+              <p className="text-xs text-slate-500">
+                {isDemo ? 'No demo products.' : 'No products yet. Add products in the Catalog so prices and stock can be quoted to customers.'}
+              </p>
+            )}
             {products.map((prod) => (
               <div
                 key={prod.id}
-                onClick={() => {
+                onClick={isDemo ? () => {
                   setSimMessage(`${prod.nameMm} ဈေးဘယ်လောက်လဲရှင့်? instock ရှိလား?`);
-                }}
-                className="flex items-center space-x-3 p-2.5 rounded-xl border border-slate-200/80 hover:border-amber-300 hover:bg-amber-50/30 transition-all text-xs cursor-pointer group shadow-2xs"
-                title="Click to test inquiry for this item"
+                } : undefined}
+                className={`flex items-center space-x-3 p-2.5 rounded-xl border border-slate-200 text-xs group ${isDemo ? 'hover:border-amber-300 hover:bg-amber-50/30 cursor-pointer' : ''}`}
+                title={isDemo ? 'Click to test a demo inquiry for this item' : undefined}
               >
                 <img
                   src={prod.imageUrl}

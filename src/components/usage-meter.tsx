@@ -2,9 +2,14 @@ import Link from 'next/link';
 import { aiAllowance, fmtMmk, PRICING } from '@/lib/pricing';
 
 /** Seller-facing AI usage meter. Pass real counts in real mode. */
-export function UsageMeter({ used, topupReplies = 0, demo = false }:
-  { used: number; topupReplies?: number; demo?: boolean }) {
-  const ai = aiAllowance(used, topupReplies);
+export function UsageMeter({ used, topupReplies = 0, total, demo = false }:
+  { used: number; topupReplies?: number; total?: number; demo?: boolean }) {
+  // Real mode passes the server-computed allowance total (500 included +
+  // carried-over top-up balance); demo counts must pass demo so they are
+  // labelled as such.
+  const base = aiAllowance(used, topupReplies);
+  const ai = total === undefined ? base
+    : { total, used, remaining: Math.max(0, total - used) };
   const pct = Math.min(100, Math.round((ai.used / ai.total) * 100));
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-4">

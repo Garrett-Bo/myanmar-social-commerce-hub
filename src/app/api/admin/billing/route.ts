@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { audit } from "@/lib/admin";
 import { AuthError, requireAdmin } from "@/lib/auth/require";
 import type { PoolClient } from "pg";
-import { isDbConfigured, query, withTransaction } from "@/lib/db/postgres";
-import { PRICING } from "@/lib/pricing";
+import { isDbConfigured, query, queryOne, withTransaction } from "@/lib/db/postgres";
+import { PRICING, validateBillingAmount } from "@/lib/pricing";
 import { paidConnections, paidSeats } from "@/lib/limits";
 
 /**
@@ -23,6 +23,12 @@ import { paidConnections, paidSeats } from "@/lib/limits";
  *        extra_seat         paid_seats + 1
  *        ai_topup           ai_topups row (500 replies per 10,000 MMK)
  * Any failure rolls the whole approval back to pending.
+ *
+ * Approve first re-checks the amount for fixed-price kinds (extra
+ * connection/seat, AI top-up packs) and the base-price floor for plans,
+ * so a legacy pending request claimed before amount validation existed
+ * cannot grant an entitlement underpaid. Plan totals are validated at
+ * claim time (paid extras can change between claim and approval).
  *
  * Reject: status -> rejected with a reason the shop can see on /billing,
  * plus an audit entry. The txn ID is then free for a corrected resubmission.
@@ -159,7 +165,44 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, status: "rejected" });
   }
 
-  // --- Approve: claim + payment + entitlement in one transaction. ---
+  // --- Approve: amount guard, then claim + payment + entitlement. ---
+  const pending = await queryOne<BillingRequestRow>(
+    `SELECT id, shop_id, kind, amount_mmk, method, txn_id, sender_name,
+            sender_phone, status, created_at
+       FROM billing_requests WHERE id = $1 AND status = 'pending'`,
+    [requestId],
+  );
+  if (!pending) {
+    return NextResponse.json(
+      { error: "Billing request not found or already reviewed." },
+      { status: 409 },
+    );
+  }
+  const amountOk =
+    pending.kind === "monthly"
+      ? pending.amount_mmk >= PRICING.baseMonthly
+      : pending.kind === "annual"
+        ? pending.amount_mmk >= PRICING.baseAnnual
+        : validateBillingAmount(pending.kind, pending.amount_mmk).ok;
+  if (!amountOk) {
+    const expected =
+      pending.kind === "monthly" ? PRICING.baseMonthly
+      : pending.kind === "annual" ? PRICING.baseAnnual
+      : validateBillingAmount(pending.kind, pending.amount_mmk).expectation.expectedAmount;
+    return NextResponse.json(
+      {
+        error:
+          `Claimed amount ${pending.amount_mmk.toLocaleString("en-US")} MMK does not ` +
+          `match pricing for ${pending.kind} (expected ${expected.toLocaleString("en-US")} MMK` +
+          `${pending.kind === "monthly" || pending.kind === "annual" ? " or more incl. paid extras" : ""}). ` +
+          `Reject it and ask the shop to resubmit with the correct amount.`,
+        expectedAmount: expected,
+      },
+      { status: 422 },
+    );
+  }
+
+  // --- Claim + payment + entitlement in one transaction. ---
   try {
     const result = await withTransaction(async (client) => {
       const { rows: claimedRows } = await client.query<BillingRequestRow>(

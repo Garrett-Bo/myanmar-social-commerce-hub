@@ -25,6 +25,25 @@ export interface IntentClassificationResult {
   matchedKeywords: string[];
 }
 
+/**
+ * Order draft handed to the caller's persistence callback at checkout.
+ * Prices/fees here are agent-side estimates for the voucher; the Postgres
+ * implementation (src/lib/data/orders.ts createChatOrder) re-reads product
+ * price/stock and the shop delivery fee from the database before inserting.
+ */
+export interface ChatOrderDraft {
+  platform: 'facebook' | 'tiktok' | 'manual';
+  customerPlatformId: string;
+  customerName: string;
+  customerPhone: string;
+  township: string;
+  fullAddress: string;
+  items: OrderItem[];
+  paymentMethod: PaymentMethod;
+  fallbackDeliveryFeeMmk: number;
+  fallbackCodAvailable?: boolean;
+}
+
 export interface AgentContext {
   shop: Shop;
   products: Product[];
@@ -33,6 +52,17 @@ export interface AgentContext {
   channel?: ChannelConnection;
   senderPlatformId?: string;
   currentDraft?: Partial<Order>;
+  /** Order platform; defaults to channel platform, then 'manual'. */
+  platform?: 'facebook' | 'tiktok' | 'manual';
+  /**
+   * Where a completed checkout is persisted. Server callers in real mode
+   * (DATABASE_URL set) must pass 'postgres' plus persistOrder closing over
+   * the shop they already authorised (webhook channel row / session member)
+   * — the agent never chooses a shop from message content. 'demo' (default)
+   * is the labelled in-memory mock store only, for demo mode and scripts.
+   */
+  orderPersistence?: 'postgres' | 'demo';
+  persistOrder?: (draft: ChatOrderDraft) => Promise<{ order: Order; created: boolean }>;
 }
 
 export type MessageContext = AgentContext;
@@ -61,6 +91,10 @@ export interface AgentResponse {
   isOrderIntent: boolean;
   orderDraft?: Partial<Order>;
   completedOrder?: Order;
+  /** True when completedOrder already existed (idempotent retry/redelivery). */
+  orderDuplicate?: boolean;
+  /** True when the order only exists in the demo mock store. */
+  demoOrder?: boolean;
   voucherText?: string;
   // Cost metering (migration 006/007): which path produced this reply.
   aiSource?: 'ai' | 'rule';
@@ -676,52 +710,128 @@ export async function processCustomerMessage(
   // ORDER FINALIZATION & STOCK GUARD
   // --------------------------------------------------------------------------
   if (isCheckoutComplete && matchedDelivery && paymentMethod) {
-    // Step 0: Check Tenant Monthly Order Quota
-    const quota = await db.checkTenantOrderQuota(context.shop.id);
-    if (!quota.canCreateOrder) {
-      const quotaReply = `မင်္ဂလာပါရှင့် ${customerName} 🌸\nဆိုင်၏ လစဉ် အော်ဒါ လက်ခံနိုင်မှု ပမာဏ (${quota.plan.toUpperCase()} Plan) ပြည့်သွားပါသဖြင့် ဆိုင်ရှင်ထံ တိုက်ရိုက် ဆက်သွယ်ပေးပါရှင့် 🙏💕`;
-      return {
-        replyText: quotaReply,
-        replyTextMm: quotaReply,
-        intent: 'order_intent',
-        confidence: 0.95,
-        detectedTownship: matchedDelivery.nameEn,
-        deliveryFeeMmk: matchedDelivery.standardFeeMmk,
-        isOrderIntent: true,
-        detectedItems: orderItems.map((it) => ({ productId: it.productId, quantity: it.quantity })),
-        orderDraft,
-      };
-    }
+    const detectedItems = orderItems.map((it) => ({ productId: it.productId, quantity: it.quantity }));
+    const stockDeficitReply = (name: string, available: number, requested: number) =>
+      `စိတ်မကောင်းပါဘူးရှင့်၊ "${name}" သည် လက်ကျန် (${available}) ခုသာ ရှိပါသဖြင့် မှာယူလိုသော အရေအတွက် (${requested}) ခု မလုံလောက်ပါရှင့်။`;
+    const orderFailedReply =
+      `စိတ်မကောင်းပါဘူးရှင့် ${customerName} 🌸\nအော်ဒါကို လက်ရှိ မှတ်တမ်းတင်လို့ မရသေးပါသဖြင့် အော်ဒါ မပြီးသေးပါရှင့်။ ဆိုင်သို့ တိုက်ရိုက် ဆက်သွယ်ပေးပါ သို့မဟုတ် ခဏနေမှ ထပ်ပို့ပေးပါရှင့် 🙏`;
+    const failedResponse = (reply: string, intent: IntentType = 'order_intent'): AgentResponse => ({
+      replyText: reply,
+      replyTextMm: reply,
+      intent,
+      confidence: 0.95,
+      detectedTownship: matchedDelivery.nameEn,
+      deliveryFeeMmk: matchedDelivery.standardFeeMmk,
+      isOrderIntent: true,
+      detectedItems,
+      orderDraft,
+    });
 
-    // Step 1: Pre-decrement Inventory Guard
+    // Pre-check inventory against the catalogue the caller loaded. In real
+    // mode createChatOrder re-checks under a row lock in Postgres; stock is
+    // NOT decremented at pending-order creation — confirm_order() decrements
+    // exactly once when the seller confirms.
     for (const item of orderItems) {
       const product = context.products.find((p) => p.id === item.productId);
       const available = product ? product.stockQuantity : 0;
       if (!product || available < item.quantity) {
-        const name = product ? product.nameMm : item.name;
-        const deficitReply = `စိတ်မကောင်းပါဘူးရှင့်၊ "${name}" သည် လက်ကျန် (${available}) ခုသာ ရှိပါသဖြင့် မှာယူလိုသော အရေအတွက် (${item.quantity}) ခု မလုံလောက်ပါရှင့်။`;
-        return {
-          replyText: deficitReply,
-          replyTextMm: deficitReply,
-          intent: 'stock_inquiry',
-          confidence: 0.95,
-          detectedTownship: matchedDelivery.nameEn,
-          deliveryFeeMmk: matchedDelivery.standardFeeMmk,
-          isOrderIntent: true,
-          detectedItems: orderItems.map((it) => ({ productId: it.productId, quantity: it.quantity })),
-          orderDraft,
-        };
+        return failedResponse(
+          stockDeficitReply(product ? product.nameMm : item.name, available, item.quantity),
+          'stock_inquiry',
+        );
       }
     }
 
-    // Step 2: Atomic Stock Decrement via db.updateProductStock
+    const alertSeller = async (order: Order) => {
+      try {
+        await sendTelegramOrderAlert(context.shop, order, context.products);
+      } catch (err) {
+        // An alert failure must not lose a placed order or its voucher.
+        console.error('[Agent] Telegram order alert failed', err);
+      }
+    };
+
+    if (context.orderPersistence === 'postgres') {
+      // Real mode: persist to the Postgres orders table via the caller's
+      // callback (shop already authorised there). Never fall back to the
+      // legacy in-memory store here — a missing callback or a database
+      // error means no order, and the customer is told so honestly.
+      if (!context.persistOrder) {
+        console.error('[Agent] orderPersistence=postgres but no persistOrder callback supplied');
+        return failedResponse(orderFailedReply);
+      }
+      let persisted: { order: Order; created: boolean };
+      try {
+        persisted = await context.persistOrder({
+          platform: context.platform ?? context.channel?.platform ?? 'manual',
+          customerPlatformId: context.senderPlatformId || 'unknown_customer',
+          customerName,
+          customerPhone: customerPhone as string, // isCheckoutComplete guarantees it
+          township: matchedDelivery.nameEn,
+          fullAddress: addressText,
+          items: orderItems,
+          paymentMethod,
+          fallbackDeliveryFeeMmk: matchedDelivery.standardFeeMmk,
+          fallbackCodAvailable: matchedDelivery.codAvailable,
+        });
+      } catch (err) {
+        const e = err as { code?: string; productName?: string; availableQty?: number; requestedQty?: number };
+        if (e?.code === 'insufficient_stock') {
+          return failedResponse(
+            stockDeficitReply(e.productName ?? orderItems[0]?.name ?? '', e.availableQty ?? 0, e.requestedQty ?? 1),
+            'stock_inquiry',
+          );
+        }
+        if (e?.code === 'cod_not_available') {
+          return failedResponse(
+            `စိတ်မကောင်းပါဘူးရှင့်၊ ${matchedDelivery.nameMm}မြို့နယ်အတွက် အိမ်အရောက်ငွေချေ (COD) မရပါရှင့်။ KPay သို့မဟုတ် WavePay ကြိုလွှဲစနစ်ဖြင့် မှာယူပေးပါရှင့် 🙏`,
+          );
+        }
+        if (e?.code === 'product_not_found') {
+          return failedResponse(
+            'စိတ်မကောင်းပါဘူးရှင့်၊ မှာယူလိုသော ပစ္စည်းသည် လက်ရှိ မရရှိနိုင်တော့ပါရှင့်။',
+            'stock_inquiry',
+          );
+        }
+        console.error('[Agent] Failed to persist chat order to Postgres', err);
+        return failedResponse(orderFailedReply);
+      }
+      const createdOrder = persisted.order;
+      if (persisted.created) await alertSeller(createdOrder);
+      // Pending until the seller confirms (COD: pending_approval, prepaid:
+      // pending_slip) — say so instead of implying it is already confirmed.
+      const voucherText =
+        formatOrderVoucher(createdOrder, context.shop, matchedDelivery) +
+        '\n\n📌 အော်ဒါလက်ခံရရှိပါပြီ။ ဆိုင်မှ စစ်ဆေးအတည်ပြုပြီးမှ ပို့ဆောင်ပေးပါမည်။';
+      return {
+        replyText: voucherText,
+        replyTextMm: voucherText,
+        intent: 'order_intent',
+        confidence: 0.98,
+        detectedTownship: matchedDelivery.nameEn,
+        deliveryFeeMmk: createdOrder.deliveryFeeMmk,
+        isOrderIntent: true,
+        detectedItems,
+        orderDraft: createdOrder,
+        completedOrder: createdOrder,
+        orderDuplicate: !persisted.created,
+        voucherText,
+      };
+    }
+
+    // Demo mode only (no DATABASE_URL / scripts): legacy in-memory mock
+    // store with its mock plan quota and immediate stock decrement. The
+    // voucher is labelled demo so it can never be mistaken for a real order.
+    const quota = await db.checkTenantOrderQuota(context.shop.id);
+    if (!quota.canCreateOrder) {
+      const quotaReply = `မင်္ဂလာပါရှင့် ${customerName} 🌸\nဆိုင်၏ လစဉ် အော်ဒါ လက်ခံနိုင်မှု ပမာဏ (${quota.plan.toUpperCase()} Plan) ပြည့်သွားပါသဖြင့် ဆိုင်ရှင်ထံ တိုက်ရိုက် ဆက်သွယ်ပေးပါရှင့် 🙏💕`;
+      return failedResponse(quotaReply);
+    }
     for (const item of orderItems) {
       await db.updateProductStock(context.shop.id, item.productId, -item.quantity);
     }
-
-    // Step 3: Order Persistence via db.createOrder
     const createdOrder = await db.createOrder(context.shop.id, {
-      platform: context.channel?.platform || 'facebook',
+      platform: context.platform ?? context.channel?.platform ?? 'facebook',
       customerPlatformId: context.senderPlatformId || 'unknown_customer',
       customerName,
       customerPhone,
@@ -734,13 +844,10 @@ export async function processCustomerMessage(
       paymentMethod,
       status: paymentMethod === 'cod' ? 'confirmed' : 'pending_slip',
     });
-
-    // Step 4: Instant Telegram Alert Dispatch
-    await sendTelegramOrderAlert(context.shop, createdOrder, context.products);
-
-    // Step 5: Format Standard Burmese Order Voucher (ဘောက်ချာ)
-    const voucherText = formatOrderVoucher(createdOrder, context.shop, matchedDelivery);
-
+    await alertSeller(createdOrder);
+    const voucherText =
+      formatOrderVoucher(createdOrder, context.shop, matchedDelivery) +
+      '\n\n[Demo mode — this order was saved to demo data only, not a real shop database.]';
     return {
       replyText: voucherText,
       replyTextMm: voucherText,
@@ -749,9 +856,10 @@ export async function processCustomerMessage(
       detectedTownship: matchedDelivery.nameEn,
       deliveryFeeMmk: matchedDelivery.standardFeeMmk,
       isOrderIntent: true,
-      detectedItems: orderItems.map((it) => ({ productId: it.productId, quantity: it.quantity })),
+      detectedItems,
       orderDraft: createdOrder,
       completedOrder: createdOrder,
+      demoOrder: true,
       voucherText,
     };
   }

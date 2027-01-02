@@ -5,8 +5,10 @@ import { INITIAL_PRODUCTS, INITIAL_SHOP } from '@/lib/store';
 import { tryRequireShopMember } from '@/lib/auth/require';
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { rowToProduct, ProductRow } from '@/lib/data/products';
-import { checkDailyAiCap, logReplyUsage } from '@/lib/ai/usage';
-import { capHoldingReply } from '@/lib/ai/rules';
+import { createChatOrder } from '@/lib/data/orders';
+import { logReplyUsage } from '@/lib/ai/usage';
+import { aiBlockHoldingReply, aiBlockOwnerMessage, checkAiAllowance } from '@/lib/ai/allowance';
+import { tryRuleReply } from '@/lib/ai/rule-reply';
 
 // Authorised by EITHER a signed-in shop member (body.shopId, checked
 // against shop_members) OR the trusted-server CHAT_API_KEY. The browser UI
@@ -39,7 +41,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 });
   }
   try {
-    const { message, customerName, history, shopId, conversationId } = await req.json();
+    const { message, customerName, history, shopId, conversationId, idempotencyKey } = await req.json();
 
     const apiKey = process.env.CHAT_API_KEY;
     const viaApiKey = Boolean(apiKey) && keyMatches(req.headers.get('x-api-key'), apiKey as string);
@@ -70,6 +72,9 @@ export async function POST(req: NextRequest) {
           WHERE shop_id = $1 AND is_available = true`,
         [shopId],
       );
+      if (!shopRow) {
+        return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
+      }
       if (shopRow) {
         shop = {
           ...INITIAL_SHOP, id: shopRow.id, name: shopRow.name,
@@ -85,23 +90,42 @@ export async function POST(req: NextRequest) {
 
     // Human takeover: if this conversation is paused, store nothing here and
     // return no AI reply (webhook path stores inbound; see webhooks/process).
+    // The conversation is looked up scoped to the member's shop; an id from
+    // another shop (or a made-up one) simply does not resolve, so it can
+    // neither pause the AI nor get linked to an order.
+    let conversation: { id: string; platform: string; customer_platform_id: string } | null = null;
     if (viaSession && shopId && conversationId) {
-      const conv = await queryOne<{ ai_paused: boolean; ai_status: string }>(
-        'SELECT ai_paused, ai_status FROM conversations WHERE id = $1 AND shop_id = $2',
+      const conv = await queryOne<{
+        id: string; platform: string; customer_platform_id: string;
+        ai_paused: boolean; ai_status: string;
+      }>(
+        `SELECT id, platform, customer_platform_id, ai_paused, ai_status
+           FROM conversations WHERE id = $1 AND shop_id = $2`,
         [conversationId, shopId],
       );
       if (conv && (conv.ai_paused || conv.ai_status !== 'auto')) {
         return NextResponse.json({ paused: true, replyText: '', replyTextMm: '',
           message: 'AI is paused for this conversation (human takeover).' });
       }
+      if (conv) conversation = conv;
     }
-    // Per-shop daily AI cap (never unlimited).
+    // AI gate (never unlimited): overdue past grace, monthly 500 + top-up
+    // allowance, then the daily cap. Zero-cost rule replies stay allowed
+    // and do not count against the allowance (see lib/ai/allowance.ts).
     if (viaSession && shopId) {
-      const cap = await checkDailyAiCap(shopId);
-      if (cap.capped) {
-        const holding = capHoldingReply(shop.name);
-        return NextResponse.json({ capped: true, replyText: holding, replyTextMm: holding,
-          aiSource: 'rule', message: `Daily AI cap reached (${cap.used}/${cap.cap}).` });
+      const allowance = await checkAiAllowance(shopId);
+      if (!allowance.allowed) {
+        const rule = tryRuleReply({ message, shop, products,
+          customerName: customerName || 'Customer' });
+        const reply = rule ?? aiBlockHoldingReply(allowance.reason, shop.name);
+        if (rule) {
+          void logReplyUsage(shopId, { aiSource: 'rule', aiProvider: 'rule', costMmk: 0 });
+        }
+        return NextResponse.json({ capped: true, blocked: true, reason: allowance.reason,
+          replyText: reply, replyTextMm: reply, aiSource: 'rule',
+          message: aiBlockOwnerMessage(allowance),
+          usage: { usedThisMonth: allowance.usedThisMonth,
+            allowanceTotal: allowance.allowanceTotal, remaining: allowance.remaining } });
       }
     }
 
@@ -110,10 +134,31 @@ export async function POST(req: NextRequest) {
       products,
       customerName: customerName || 'Customer',
       conversationHistory: history || [],
+      // Orders table only allows facebook|tiktok|manual; other conversation
+      // platforms (telegram/viber) are recorded as manual chat orders.
+      platform: conversation?.platform === 'facebook' || conversation?.platform === 'tiktok'
+        ? (conversation.platform as 'facebook' | 'tiktok')
+        : 'manual',
+      senderPlatformId: conversation?.customer_platform_id
+        ?? (viaSession ? `member:${viaSession.user.id}` : 'chat-demo'),
+      // Real mode is the session-member path only: membership for shopId was
+      // checked above, and the closure pins order creation to that shop.
+      // The CHAT_API_KEY / no-DATABASE_URL path stays labelled demo — a
+      // payload shopId is never trusted to create a real order.
+      orderPersistence: viaSession && shopId ? 'postgres' : 'demo',
+      persistOrder: viaSession && shopId
+        ? (draft) => createChatOrder(shopId, {
+            ...draft,
+            conversationId: conversation?.id,
+            idempotencyKey: typeof idempotencyKey === 'string' && idempotencyKey.trim()
+              ? `chat:${idempotencyKey.trim().slice(0, 128)}`
+              : undefined,
+          })
+        : undefined,
     });
 
     if (viaSession && shopId) void logReplyUsage(shopId, response);
-    return NextResponse.json(response);
+    return NextResponse.json({ ...response, demo: !(viaSession && shopId) });
   } catch (err) {
     console.error('Chat API Error:', err);
     return NextResponse.json({ error: 'Failed to process message' }, { status: 500 });

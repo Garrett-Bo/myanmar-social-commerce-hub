@@ -5,9 +5,11 @@ import { processCustomerMessage } from '@/lib/gemini-agent';
 import { db } from '@/lib/db';
 import { isDbConfigured, query, queryOne } from '@/lib/db/postgres';
 import { rowToProduct, type ProductRow } from '@/lib/data/products';
+import { createChatOrder } from '@/lib/data/orders';
 import type { PlatformType, Shop } from '@/types';
-import { checkDailyAiCap, logReplyUsage } from '@/lib/ai/usage';
-import { capHoldingReply } from '@/lib/ai/rules';
+import { logReplyUsage } from '@/lib/ai/usage';
+import { aiBlockHoldingReply, checkAiAllowance } from '@/lib/ai/allowance';
+import { tryRuleReply } from '@/lib/ai/rule-reply';
 
 /**
  * Inbound webhook processing (server-only).
@@ -61,6 +63,10 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
       shop: match.shop, products,
       customerName: msg.customerName || `Customer (${msg.senderId.slice(-4)})`,
       conversationHistory: [{ role: 'user', content: normalized }],
+      platform: msg.platform,
+      senderPlatformId: msg.senderId,
+      // Demo only: labelled mock store, never presented as a real order.
+      orderPersistence: 'demo',
     });
     return { reply: ai.replyTextMm, accessToken: match.channel?.accessToken, shopName: match.shop.name };
   }
@@ -121,10 +127,24 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
     await bumpUnread();
     return null;
   }
-  // Per-shop daily AI cap: rules/holding reply only, never unlimited AI.
-  const cap = await checkDailyAiCap(shop.id);
-  if (cap.capped) {
-    const holding = capHoldingReply(shop.name);
+  const productRows = await query<ProductRow>(
+    `SELECT id, shop_id, sku, name_mm, name_en, category, price_mmk, stock_quantity,
+            image_url, is_available, variants, created_at, updated_at
+       FROM products
+      WHERE shop_id = $1 AND is_available = true`,
+    [shop.id],
+  );
+  const products = productRows.map(rowToProduct);
+
+  // AI gate (never unlimited): overdue past grace, monthly 500 + top-up
+  // allowance, then the daily cap. Zero-cost rule replies stay allowed
+  // and do not count against the allowance (see lib/ai/allowance.ts);
+  // otherwise a Burmese holding reply is stored and sent.
+  const allowance = await checkAiAllowance(shop.id);
+  if (!allowance.allowed) {
+    const rule = tryRuleReply({ message: normalized, shop, products,
+      customerName: msg.customerName });
+    const holding = rule ?? aiBlockHoldingReply(allowance.reason, shop.name);
     await query(
       `INSERT INTO messages
          (shop_id, conversation_id, platform, sender_type, raw_content, normalized_content)
@@ -137,16 +157,12 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
         WHERE id = $1 AND shop_id = $2`,
       [conv.id, shop.id, holding],
     );
+    if (rule) {
+      void logReplyUsage(shop.id, { aiSource: 'rule', aiProvider: 'rule', costMmk: 0 });
+    }
     return { reply: holding, accessToken: channel.access_token, shopName: shop.name };
   }
 
-  const productRows = await query<ProductRow>(
-    `SELECT id, shop_id, sku, name_mm, name_en, category, price_mmk, stock_quantity,
-            image_url, is_available, variants, created_at, updated_at
-       FROM products
-      WHERE shop_id = $1 AND is_available = true`,
-    [shop.id],
-  );
   const historyRows = await query<{ sender_type: string; raw_content: string; normalized_content: string | null }>(
     `SELECT sender_type, raw_content, normalized_content
        FROM messages
@@ -161,9 +177,24 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<{ reply
   }));
 
   const ai = await processCustomerMessage(normalized, {
-    shop, products: productRows.map(rowToProduct),
+    shop, products,
     customerName: msg.customerName || `Customer (${msg.senderId.slice(-4)})`,
     conversationHistory: history.length ? history : [{ role: 'user', content: normalized }],
+    platform: msg.platform,
+    senderPlatformId: msg.senderId,
+    // Real mode: a completed checkout is inserted into the Postgres orders
+    // table for the shop resolved above from the channel row (never a
+    // payload shop_id), linked to this conversation. The platform message
+    // id is the idempotency key, so a redelivered webhook cannot create a
+    // second order even if it somehow gets past the message dedupe above.
+    orderPersistence: 'postgres',
+    persistOrder: (draft) => createChatOrder(shop.id, {
+      ...draft,
+      conversationId: conv.id,
+      idempotencyKey: msg.platformMessageId
+        ? `webhook:${msg.platform}:${msg.platformMessageId}`
+        : undefined,
+    }),
   });
 
   await query(

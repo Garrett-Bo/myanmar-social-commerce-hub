@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { isDbConfigured, queryOne } from '@/lib/db/postgres';
 import { AuthError, requireShopMember } from '@/lib/auth/require';
+import { getAiUsageSummary } from '@/lib/ai/allowance';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -30,8 +31,12 @@ export async function GET(request: Request) {
          LEFT JOIN shop_subscriptions sub ON sub.shop_id = base.shop_id`,
       [shopId],
     );
+    const aiUsage = await getAiUsageSummary(shopId);
     return NextResponse.json({
       demo: false,
+      // Real counts: AI replies this calendar month (UTC) against the
+      // 500 included + carried-over top-up balance. See lib/ai/allowance.
+      aiUsage,
       subscription: row ? {
         plan: row.cycle, status: row.status,
         current_period_end: row.current_period_end,

@@ -300,6 +300,22 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_platform_message
     ON messages (shop_id, platform, platform_message_id)
     WHERE platform_message_id IS NOT NULL;
+
+-- Chat/webhook order linkage + idempotency (added after conversations exists
+-- so the FK target is present on a fresh DB; ADD COLUMN IF NOT EXISTS also
+-- upgrades an existing orders table when schema.sql is re-applied).
+-- conversation_id: which inbox thread produced the order (NULL for manual).
+-- idempotency_key: caller-scoped dedupe key, e.g. 'webhook:facebook:<mid>'
+-- or 'chat:<client key>'; a redelivered webhook / retried chat submit with
+-- the same key returns the original order instead of creating a duplicate.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS conversation_id UUID
+    REFERENCES conversations(id) ON DELETE SET NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_shop_idempotency_key
+    ON orders (shop_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_orders_conversation_id
+    ON orders (conversation_id) WHERE conversation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_shop_last ON conversations (shop_id, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_conversation_created ON messages (conversation_id, created_at);
 
